@@ -1,0 +1,213 @@
+// Shared helpers for the STClient storage Edge Functions.
+// R2 credentials live ONLY in Supabase secrets; the launcher never sees them.
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { AwsClient } from "npm:aws4fetch@^1.0.18";
+
+export const MB = 1024 * 1024;
+export const MAX_BYTES = 50 * MB; // hard limit for every file
+export const IMG_MAX = 5 * MB; // thumbnails and screenshots
+export const USER_QUOTA = 500 * MB; // verified bytes per non-staff user
+export const MAX_PENDING = 5; // concurrent unfinished uploads per user
+export const UPLOAD_URL_TTL = 900; // seconds
+export const DOWNLOAD_URL_TTL = 300;
+
+// ---------------------------------------------------------------- rules
+export interface Rule {
+  exts: string[];
+  max: number;
+  kind: "zip" | "image";
+  check?: (names: string[]) => string | null; // extra content check for archives
+}
+const has = (names: string[], re: RegExp) => names.some((n) => re.test(n));
+
+// Library "overrides" ZIPs may only touch these top-level entries (the launcher enforces the same list).
+export const OVERRIDE_ROOTS = ["config", "resourcepacks", "shaderpacks", "options.txt"];
+
+export const RULES: Record<string, Rule> = {
+  mod: {
+    exts: [".jar"], max: MAX_BYTES, kind: "zip",
+    check: (n) =>
+      has(n, /^(fabric\.mod\.json|quilt\.mod\.json|mcmod\.info|META-INF\/(neoforge\.)?mods\.toml)$/)
+        ? null : "this JAR has no Fabric, Quilt, Forge or NeoForge mod metadata",
+  },
+  modpack: {
+    exts: [".zip", ".mrpack"], max: MAX_BYTES, kind: "zip",
+    check: (n) =>
+      has(n, /^(modrinth\.index\.json|manifest\.json)$/) || has(n, /^overrides\//)
+        ? null : "this does not look like a modpack (no modrinth.index.json, manifest.json or overrides/)",
+  },
+  resourcepack: {
+    exts: [".zip"], max: MAX_BYTES, kind: "zip",
+    check: (n) => (n.includes("pack.mcmeta") ? null : "pack.mcmeta must be at the top level of the ZIP"),
+  },
+  shader: {
+    exts: [".zip"], max: MAX_BYTES, kind: "zip",
+    check: (n) => (has(n, /^shaders\//) ? null : "a shader pack needs a top-level shaders/ folder"),
+  },
+  library: {
+    exts: [".zip"], max: MAX_BYTES, kind: "zip",
+    check: (n) => {
+      for (const name of n) {
+        const root = name.split("/")[0];
+        if (!OVERRIDE_ROOTS.includes(root)) return `"${name}" is outside the allowed folders (${OVERRIDE_ROOTS.join(", ")})`;
+      }
+      return null;
+    },
+  },
+  thumbnail: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
+  screenshot: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
+};
+
+// ---------------------------------------------------------------- http helpers
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cleanup-secret",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+export const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...CORS } });
+export const preflight = () => new Response(null, { status: 204, headers: CORS });
+export const fail = (status: number, error: string) => json({ error }, status);
+
+export async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const v = await req.json();
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- supabase
+function need(name: string): string {
+  const v = Deno.env.get(name);
+  if (!v) throw new Error(`${name} is not configured`);
+  return v;
+}
+export const admin = createClient(need("SUPABASE_URL"), need("SUPABASE_SERVICE_ROLE_KEY"), {
+  auth: { persistSession: false },
+});
+
+/** Verified user from the Bearer token, or null. The token is checked by Supabase Auth, not trusted. */
+export async function getUser(req: Request) {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data, error } = await admin.auth.getUser(token);
+  return error || !data.user ? null : data.user;
+}
+
+export async function permsOf(uid: string) {
+  const { data: p } = await admin.from("profiles").select("is_creator, role:roles(permissions)").eq("id", uid).maybeSingle();
+  const role = Array.isArray(p?.role) ? p?.role[0] : p?.role;
+  const perms = ((role as { permissions?: Record<string, boolean> } | null)?.permissions ?? {}) as Record<string, boolean>;
+  const { data: b } = await admin.from("bans").select("until").eq("user_id", uid).maybeSingle();
+  const banned = !!b && (b.until === null || new Date(b.until as string) > new Date());
+  return {
+    isCreator: !!p?.is_creator,
+    staff: perms.admin === true || perms.manage_uploads === true,
+    banned,
+  };
+}
+
+// ---------------------------------------------------------------- names
+export function sanitizeName(n: string): string {
+  const base = (n.split(/[\\/]/).pop() ?? "").replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^\.+/, "");
+  return base.slice(0, 100);
+}
+export const extOf = (n: string) => (n.lastIndexOf(".") < 0 ? "" : n.slice(n.lastIndexOf(".")).toLowerCase());
+export const mbText = (n: number) => `${(n / MB).toFixed(1)} MB`;
+
+// ---------------------------------------------------------------- R2 (S3 API)
+let _aws: AwsClient | null = null;
+function aws(): AwsClient {
+  if (!_aws) {
+    _aws = new AwsClient({
+      accessKeyId: need("R2_ACCESS_KEY_ID"),
+      secretAccessKey: need("R2_SECRET_ACCESS_KEY"),
+      service: "s3",
+      region: "auto",
+    });
+  }
+  return _aws;
+}
+const bucket = () => need("R2_BUCKET");
+const encKey = (key: string) => key.split("/").map(encodeURIComponent).join("/");
+const objectUrl = (key: string) => `https://${need("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${bucket()}/${encKey(key)}`;
+
+/** Time-limited URL the launcher can use without any credentials. */
+export async function r2Presign(method: "GET" | "PUT", key: string, expires: number, query: Record<string, string> = {}) {
+  const url = new URL(objectUrl(key));
+  url.searchParams.set("X-Amz-Expires", String(expires));
+  for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+  const signed = await aws().sign(new Request(url, { method }), { aws: { signQuery: true } });
+  return signed.url;
+}
+/** Object size in bytes, or null when it does not exist. */
+export async function r2Head(key: string): Promise<number | null> {
+  const r = await aws().fetch(objectUrl(key), { method: "HEAD" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`R2 HEAD failed (${r.status})`);
+  return Number(r.headers.get("content-length") ?? 0);
+}
+export async function r2Get(key: string): Promise<Uint8Array> {
+  const r = await aws().fetch(objectUrl(key));
+  if (!r.ok) throw new Error(`R2 GET failed (${r.status})`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+export async function r2Copy(from: string, to: string) {
+  const r = await aws().fetch(objectUrl(to), { method: "PUT", headers: { "x-amz-copy-source": `/${bucket()}/${encKey(from)}` } });
+  if (!r.ok) throw new Error(`R2 copy failed (${r.status})`);
+}
+export async function r2Delete(key: string) {
+  const r = await aws().fetch(objectUrl(key), { method: "DELETE" });
+  if (!r.ok && r.status !== 404) throw new Error(`R2 delete failed (${r.status})`);
+}
+
+// ---------------------------------------------------------------- content inspection
+export async function sha256Hex(buf: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+  return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function looksLike(kind: "zip" | "image", b: Uint8Array): boolean {
+  if (kind === "zip") return b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+  const png = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+  const jpg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  const webp = b.length > 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP";
+  return png || jpg || webp;
+}
+
+/** Reads the ZIP central directory. Returns entry names, or an error message. */
+export function inspectZip(buf: Uint8Array): { names: string[] } | string {
+  if (buf.length < 22) return "the file is too small to be a ZIP/JAR";
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return "not a valid ZIP/JAR (no central directory; the file may be truncated)";
+  const entries = dv.getUint16(eocd + 10, true);
+  const cdSize = dv.getUint32(eocd + 12, true);
+  const cdOff = dv.getUint32(eocd + 16, true);
+  if (entries === 0) return "the archive is empty";
+  if (entries === 0xffff || cdOff === 0xffffffff) return "ZIP64 archives are not supported";
+  if (entries > 20000) return "the archive has too many entries";
+  if (cdOff + cdSize > eocd) return "the ZIP directory is corrupted";
+  const names: string[] = [];
+  const dec = new TextDecoder();
+  let p = cdOff;
+  let total = 0;
+  for (let n = 0; n < entries; n++) {
+    if (p + 46 > buf.length || dv.getUint32(p, true) !== 0x02014b50) return "the ZIP directory is corrupted";
+    total += dv.getUint32(p + 24, true);
+    const nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nl));
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(name) || name.startsWith("/") || name.includes("\\")) {
+      return `unsafe path in archive: ${name.slice(0, 60)}`;
+    }
+    names.push(name);
+    p += 46 + nl + el + cl;
+  }
+  if (total > 1024 * MB) return "the archive expands to more than 1 GB";
+  return { names };
+}
