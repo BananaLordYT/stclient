@@ -181,29 +181,13 @@ impl Community {
         self.req(Method::GET, "/rest/v1/uploads_view", &q, None, None).await
     }
 
-    /// Uploads the file to storage, then records it. Needs creator status.
+    /// Uploads the file to B2 through the storage functions, then records it. Needs creator status.
     pub async fn publish(&mut self, file: &Path, kind: &str, title: &str, description: &str, version: &str, mc_versions: &[String], loaders: &[String]) -> Result<String> {
-        self.ensure_fresh().await?;
         let uid = self.uid()?;
-        let bytes = tokio::fs::read(file).await.with_context(|| format!("reading {}", file.display()))?;
-        let fname = file.file_name().and_then(|n| n.to_str()).context("bad file name")?;
-        let safe: String = fname.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
-        let mut rnd = [0u8; 6];
-        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
-        let path = format!("{uid}/{}-{safe}", hex::encode(rnd));
-        let sha = hex::encode(Sha256::digest(&bytes));
-        let size = bytes.len();
-
-        let token = &self.session.as_ref().context("not signed in")?.access_token;
-        let r = self.http.post(format!("{}/storage/v1/object/uploads/{path}", self.url))
-            .header("apikey", &self.key).bearer_auth(token)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes).send().await?;
-        Self::parse(r).await.context("file upload failed (are you an approved creator?)")?;
-
+        let file_id = self.upload_file(kind, file, json!({})).await?;
         let v = self.req(Method::POST, "/rest/v1/uploads", &[], Some(json!({
             "creator_id": uid, "kind": kind, "title": title, "description": description, "version": version,
-            "mc_versions": mc_versions, "loaders": loaders, "file_path": path, "file_size": size, "sha256": sha,
+            "mc_versions": mc_versions, "loaders": loaders, "file_id": file_id,
         })), Some("return=representation")).await?;
         Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
     }
@@ -211,20 +195,25 @@ impl Community {
     /// Downloads an upload, verifying its SHA-256. `dest_for(kind)` picks the folder. Returns the file and its metadata.
     pub async fn download(&mut self, upload_id: &str, dest_for: impl Fn(&str) -> std::path::PathBuf) -> Result<Downloaded> {
         let id = clean_uuid(upload_id)?;
-        let v = self.req(Method::GET, "/rest/v1/uploads_view", &[("select", "file_path,sha256,kind,title,version".into()), ("id", format!("eq.{id}"))], None, None).await?;
+        let v = self.req(Method::GET, "/rest/v1/uploads_view", &[("select", "file_path,file_id,sha256,kind,title,version".into()), ("id", format!("eq.{id}"))], None, None).await?;
         let row = v.get(0).context("upload not found")?;
-        let path = row["file_path"].as_str().context("no file")?;
         let kind = row["kind"].as_str().unwrap_or("mod").to_string();
-        let bytes = self.http.get(format!("{}/storage/v1/object/public/uploads/{path}", self.url)).send().await?.error_for_status()?.bytes().await?;
-        if let Some(expected) = row["sha256"].as_str() {
-            if hex::encode(Sha256::digest(&bytes)) != expected { bail!("download is corrupted (hash mismatch)"); }
-        }
-        let name = Path::new(path).file_name().and_then(|n| n.to_str()).context("bad path")?;
         let dir = dest_for(&kind);
-        tokio::fs::create_dir_all(&dir).await?;
-        let out = dir.join(name);
-        tokio::fs::write(&out, &bytes).await?;
-        let _ = self.req(Method::POST, "/rest/v1/rpc/increment_download", &[], Some(json!({"upload": id})), None).await;
+        let out = if row["file_id"].is_string() {
+            self.download_to(json!({"upload_id": id}), &dir).await?
+        } else {
+            // legacy entries stored in Supabase Storage before the move to B2
+            let path = row["file_path"].as_str().context("no file")?;
+            let bytes = self.http.get(format!("{}/storage/v1/object/public/uploads/{path}", self.url)).send().await?.error_for_status()?.bytes().await?;
+            if let Some(expected) = row["sha256"].as_str() {
+                if hex::encode(Sha256::digest(&bytes)) != expected { bail!("download is corrupted (hash mismatch)"); }
+            }
+            let name = Path::new(path).file_name().and_then(|n| n.to_str()).context("bad path")?;
+            tokio::fs::create_dir_all(&dir).await?;
+            let out = dir.join(name);
+            tokio::fs::write(&out, &bytes).await?;
+            out
+        };
         Ok(Downloaded {
             path: out,
             kind,
@@ -407,14 +396,12 @@ impl Community {
         })), Some("return=representation")).await.context("could not publish (only creators and staff can publish)")?;
         Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
     }
-    pub async fn library_bump(&mut self, id: &str) -> Result<()> {
-        self.rpc("increment_library_download", json!({"lib": clean_uuid(id)?})).await?;
-        Ok(())
-    }
+    /// Download counts are incremented server-side by the file-url function; kept for older callers.
+    pub async fn library_bump(&mut self, _id: &str) -> Result<()> { Ok(()) }
 
     // ---------- admin (every call is re-checked by the database) ----------
 
-    async fn rpc(&mut self, name: &str, args: Value) -> Result<Value> {
+    pub async fn rpc(&mut self, name: &str, args: Value) -> Result<Value> {
         self.req(Method::POST, &format!("/rest/v1/rpc/{name}"), &[], Some(args), None).await
     }
     pub async fn admin_members(&mut self, query: &str) -> Result<Value> {
@@ -480,5 +467,283 @@ impl Community {
     }
     pub async fn admin_logs(&mut self) -> Result<Value> {
         self.req(Method::GET, "/rest/v1/moderation_logs", &[("select", "action,target,details,created_at,actor:profiles(username)".into()), ("order", "created_at.desc".into()), ("limit", "60".into())], None, None).await
+    }
+
+    // =================================================================== STClient accounts
+
+    /// Password accounts log in with a private derived address (no email is ever asked for).
+    pub fn login_email(username: &str) -> String { format!("{}@users.stclient.invalid", username.to_ascii_lowercase()) }
+
+    /// Is the community backend reachable? (Library and Social need it; local instances don't.)
+    pub async fn online(&self) -> bool {
+        self.http.get(format!("{}/auth/v1/health", self.url)).header("apikey", &self.key)
+            .timeout(std::time::Duration::from_secs(6)).send().await.map_or(false, |r| r.status().as_u16() < 500)
+    }
+
+    async fn func(&mut self, name: &str, body: Value, auth: bool) -> Result<Value> {
+        if auth { self.ensure_fresh().await?; }
+        let mut rb = self.http.post(format!("{}/functions/v1/{name}", self.url)).header("apikey", &self.key).json(&body);
+        if auth { rb = rb.bearer_auth(&self.session.as_ref().context("not signed in")?.access_token); }
+        Self::parse(rb.send().await?).await
+    }
+
+    pub async fn register(&mut self, username: &str, password: &str) -> Result<()> {
+        let name = clean_name(username)?;
+        if password.len() < 8 { bail!("the password must be at least 8 characters"); }
+        self.func("account-register", json!({"username": name, "password": password, "device_hash": crate::device::device_hash()}), false).await?;
+        self.login_password(name, password).await
+    }
+
+    pub async fn login_password(&mut self, username: &str, password: &str) -> Result<()> {
+        let name = clean_name(username)?;
+        let v = self.auth_post("/auth/v1/token?grant_type=password", json!({"email": Self::login_email(name), "password": password})).await
+            .map_err(|e| if format!("{e}").contains("Invalid login") { anyhow::anyhow!("wrong username or password") } else { e })?;
+        self.store_session(&v)?;
+        let st = self.device_check().await?;
+        if st["banned"] == true {
+            let _ = self.sign_out().await;
+            bail!("this account or device is banned");
+        }
+        Ok(())
+    }
+
+    /// Records this device for the account and reports ban / kick state.
+    pub async fn device_check(&mut self) -> Result<Value> {
+        self.func("device-check", json!({"device_hash": crate::device::device_hash()}), true).await
+    }
+
+    pub async fn change_password(&mut self, new_password: &str) -> Result<()> {
+        if new_password.len() < 8 { bail!("the password must be at least 8 characters"); }
+        self.req(Method::PUT, "/auth/v1/user", &[], Some(json!({"password": new_password})), None).await?;
+        Ok(())
+    }
+
+    // =================================================================== B2 storage (through Edge Functions)
+
+    /// upload-init -> PUT to the presigned B2 URL -> upload-complete (server verifies size, type, content, SHA-256).
+    pub async fn upload_file(&mut self, purpose: &str, file: &Path, extra: Value) -> Result<String> {
+        let bytes = tokio::fs::read(file).await.with_context(|| format!("reading {}", file.display()))?;
+        let name = file.file_name().and_then(|n| n.to_str()).context("bad file name")?.to_string();
+        self.upload_bytes(purpose, &name, bytes, extra).await
+    }
+
+    pub async fn upload_bytes(&mut self, purpose: &str, filename: &str, bytes: Vec<u8>, extra: Value) -> Result<String> {
+        if bytes.len() as u64 > crate::archive::MAX_PART { bail!("{filename} is {} MB; the upload limit is 50 MB", bytes.len() >> 20); }
+        let sha = hex::encode(Sha256::digest(&bytes));
+        let size = bytes.len();
+        let mut body = json!({"purpose": purpose, "filename": filename, "size": size, "sha256": sha});
+        if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) { for (k, v) in e { b.insert(k.clone(), v.clone()); } }
+        let init = self.func("upload-init", body, true).await.context("upload refused")?;
+        let fid = init["file_id"].as_str().context("no file id from server")?.to_string();
+        let url = init["upload_url"].as_str().context("no upload URL from server")?.to_string();
+        let task = crate::progress::start(format!("Uploading {filename}"), size as u64);
+        let mut last = None;
+        for attempt in 0..3 {
+            let r = self.http.put(&url).header("Content-Length", size).body(bytes.clone())
+                .timeout(std::time::Duration::from_secs(900)).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => { last = None; break; }
+                Ok(r) => last = Some(anyhow::anyhow!("storage answered HTTP {}", r.status())),
+                Err(e) => last = Some(e.into()),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2 << attempt)).await;
+        }
+        if let Some(e) = last { return Err(e.context(format!("uploading {filename} failed"))); }
+        task.set(size as u64, size as u64);
+        task.label(format!("Verifying {filename}"));
+        self.func("upload-complete", json!({"file_id": fid}), true).await.with_context(|| format!("{filename} was rejected"))?;
+        Ok(fid)
+    }
+
+    pub async fn file_url(&mut self, body: Value) -> Result<Value> {
+        let auth = self.session.is_some();
+        self.func("file-url", body, auth).await
+    }
+
+    /// Streams a stored file into `dir` (verifying its SHA-256) and returns the path.
+    pub async fn download_to(&mut self, body: Value, dir: &Path) -> Result<std::path::PathBuf> {
+        let info = self.file_url(body).await?;
+        let url = info["url"].as_str().context("no download URL")?;
+        let name = Path::new(info["filename"].as_str().unwrap_or("download")).file_name().and_then(|n| n.to_str()).context("bad file name")?.to_string();
+        let size = info["size"].as_u64().unwrap_or(0);
+        tokio::fs::create_dir_all(dir).await?;
+        let out = dir.join(&name);
+        let part = dir.join(format!("{name}.part"));
+        let task = crate::progress::start(format!("Downloading {name}"), size);
+        let mut resp = self.http.get(url).timeout(std::time::Duration::from_secs(1800)).send().await?.error_for_status()?;
+        let mut f = tokio::fs::File::create(&part).await?;
+        let mut h = Sha256::new();
+        let mut got = 0u64;
+        use tokio::io::AsyncWriteExt;
+        while let Some(chunk) = resp.chunk().await? {
+            got += chunk.len() as u64;
+            if size > 0 && got > size { bail!("{name} is larger than expected; download refused"); }
+            h.update(&chunk);
+            f.write_all(&chunk).await?;
+            task.set(got, size);
+        }
+        f.flush().await?;
+        drop(f);
+        if let Some(exp) = info["sha256"].as_str() {
+            if hex::encode(h.finalize()) != exp { let _ = tokio::fs::remove_file(&part).await; bail!("{name} is corrupted (SHA-256 mismatch)"); }
+        }
+        tokio::fs::rename(&part, &out).await?;
+        Ok(out)
+    }
+
+    pub async fn download_bytes(&mut self, body: Value) -> Result<Vec<u8>> {
+        let info = self.file_url(body).await?;
+        let url = info["url"].as_str().context("no download URL")?;
+        Ok(self.http.get(url).send().await?.error_for_status()?.bytes().await?.to_vec())
+    }
+
+    // =================================================================== profiles and social
+
+    /// Patch your own profile. Allowed keys: display_name, about, custom_status, friends_only_messages, friend_requests.
+    pub async fn update_me(&mut self, patch: Value) -> Result<()> {
+        let uid = self.uid()?;
+        let allowed = ["display_name", "about", "custom_status", "friends_only_messages", "friend_requests", "avatar_id", "banner_id"];
+        let mut m = serde_json::Map::new();
+        for (k, v) in patch.as_object().context("patch must be an object")? {
+            if !allowed.contains(&k.as_str()) { bail!("cannot change {k}"); }
+            m.insert(k.clone(), v.clone());
+        }
+        self.req(Method::PATCH, "/rest/v1/profiles", &[("id", format!("eq.{uid}"))], Some(Value::Object(m)), None).await?;
+        Ok(())
+    }
+
+    pub async fn set_avatar(&mut self, file: &Path) -> Result<()> {
+        let id = self.upload_file("avatar", file, json!({})).await?;
+        self.update_me(json!({"avatar_id": id})).await
+    }
+    pub async fn set_profile_banner(&mut self, file: &Path) -> Result<()> {
+        let id = self.upload_file("banner", file, json!({"for_profile": true})).await?;
+        self.update_me(json!({"banner_id": id})).await
+    }
+    pub async fn profile_image(&mut self, profile_id: &str, which: &str) -> Result<Vec<u8>> {
+        self.download_bytes(json!({"profile_id": clean_uuid(profile_id)?, "image": which})).await
+    }
+    pub async fn library_image(&mut self, library_id: &str) -> Result<Vec<u8>> {
+        self.download_bytes(json!({"library_id": clean_uuid(library_id)?, "banner": true})).await
+    }
+
+    pub async fn public_profile(&mut self, username: &str) -> Result<Value> {
+        let v = self.rpc("public_profile", json!({"uname": clean_name(username)?})).await?;
+        if v.is_null() { bail!("no user named '{username}'"); }
+        Ok(v)
+    }
+
+    pub async fn social_counts(&mut self) -> Result<Value> { self.rpc("social_counts", json!({})).await }
+
+    pub async fn mark_conversation_read(&mut self, conversation: &str) -> Result<()> {
+        self.rpc("mark_conversation_read", json!({"cid": clean_uuid(conversation)?})).await?;
+        Ok(())
+    }
+
+    /// Recent notifications, read and unread, with sender names resolved.
+    pub async fn notifications_all(&mut self) -> Result<Value> {
+        let mut v = self.req(Method::GET, "/rest/v1/notifications", &[("select", "*".into()), ("order", "created_at.desc".into()), ("limit", "60".into())], None, None).await?;
+        let ids: Vec<String> = v.as_array().into_iter().flatten()
+            .filter_map(|n| n["data"]["from"].as_str().map(String::from)).filter(|u| clean_uuid(u).is_ok())
+            .collect::<std::collections::HashSet<_>>().into_iter().collect();
+        if !ids.is_empty() {
+            let names = self.req(Method::GET, "/rest/v1/profiles", &[("select", "id,username".into()), ("id", format!("in.({})", ids.join(",")))], None, None).await?;
+            let map: std::collections::HashMap<String, String> = names.as_array().into_iter().flatten()
+                .filter_map(|p| Some((p["id"].as_str()?.to_string(), p["username"].as_str()?.to_string()))).collect();
+            for n in v.as_array_mut().into_iter().flatten() {
+                if let Some(name) = n["data"]["from"].as_str().and_then(|f| map.get(f)).cloned() { n["from_name"] = name.into(); }
+            }
+        }
+        Ok(v)
+    }
+    pub async fn mark_notification_read(&mut self, id: &str) -> Result<()> {
+        self.req(Method::PATCH, "/rest/v1/notifications", &[("id", format!("eq.{}", clean_uuid(id)?))], Some(json!({"read": true})), None).await?;
+        Ok(())
+    }
+
+    pub async fn system_settings(&mut self) -> Result<Value> {
+        let v = self.req(Method::GET, "/rest/v1/system_settings", &[("select", "key,value".into())], None, None).await?;
+        let mut m = serde_json::Map::new();
+        for r in v.as_array().into_iter().flatten() {
+            if let Some(k) = r["key"].as_str() { m.insert(k.into(), r["value"].clone()); }
+        }
+        Ok(Value::Object(m))
+    }
+    pub async fn owner_set_setting(&mut self, key: &str, value: Value) -> Result<()> {
+        let uid = self.uid()?;
+        self.req(Method::POST, "/rest/v1/system_settings", &[("on_conflict", "key".into())],
+            Some(json!({"key": key, "value": value, "updated_by": uid})), Some("resolution=merge-duplicates")).await?;
+        Ok(())
+    }
+
+    // =================================================================== Library (complete instances)
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn library_create_full(&mut self, name: &str, description: &str, mc_version: &str, loader: Option<&str>, loader_version: Option<&str>,
+                                     mods: Vec<Value>, part_ids: Vec<String>, banner_id: Option<String>, banner_color: Option<String>) -> Result<String> {
+        let uid = self.uid()?;
+        let v = self.req(Method::POST, "/rest/v1/library_instances", &[], Some(json!({
+            "creator_id": uid, "name": name, "description": description, "mc_version": mc_version,
+            "loader": loader, "loader_version": loader_version, "mods": mods, "part_ids": part_ids,
+            "banner_id": banner_id, "banner_color": banner_color,
+        })), Some("return=representation")).await.context("could not publish (are you an approved creator?)")?;
+        Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
+    }
+
+    pub async fn my_standing_can_apply(&mut self) -> Result<bool> {
+        let v = self.rpc("can_apply_creator", json!({})).await?;
+        Ok(v.as_bool().unwrap_or(false))
+    }
+
+    // =================================================================== administration (re-checked server-side)
+
+    pub async fn admin_dashboard(&mut self) -> Result<Value> { self.rpc("admin_dashboard", json!({})).await }
+    pub async fn admin_people_suggest(&mut self, q: &str) -> Result<Value> { self.rpc("admin_people_suggest", json!({"q": q})).await }
+    pub async fn admin_person(&mut self, id: &str) -> Result<Value> { self.rpc("admin_person", json!({"target": clean_uuid(id)?})).await }
+    pub async fn admin_kick(&mut self, id: &str, why: &str) -> Result<()> {
+        self.rpc("admin_kick", json!({"target": clean_uuid(id)?, "why": why})).await?; Ok(())
+    }
+    pub async fn admin_ban_device(&mut self, id: &str, why: &str) -> Result<()> {
+        self.rpc("admin_ban_device", json!({"target": clean_uuid(id)?, "why": why})).await?; Ok(())
+    }
+    pub async fn admin_suspend_creator(&mut self, id: &str, why: &str) -> Result<String> {
+        let v = self.rpc("admin_suspend_creator", json!({"target": clean_uuid(id)?, "why": why})).await?;
+        Ok(v.as_str().unwrap_or("suspended").to_string())
+    }
+    pub async fn admin_revoke_permanent(&mut self, id: &str) -> Result<()> {
+        self.rpc("admin_revoke_permanent", json!({"target": clean_uuid(id)?})).await?; Ok(())
+    }
+    pub async fn admin_applications_full(&mut self) -> Result<Value> { self.rpc("admin_applications", json!({})).await }
+    pub async fn admin_review_reason(&mut self, app: &str, approve: bool, reason: &str) -> Result<()> {
+        self.rpc("admin_review_application", json!({"app": clean_uuid(app)?, "approve": approve, "reason": reason})).await?; Ok(())
+    }
+    pub async fn staff_reports(&mut self) -> Result<Value> { self.rpc("staff_reports", json!({})).await }
+    pub async fn admin_edit_library(&mut self, id: &str, name: &str, desc: &str, mc: &str, loader: &str, banner_color: Option<&str>, banner_id: Option<&str>) -> Result<()> {
+        self.rpc("admin_edit_library", json!({"lib": clean_uuid(id)?, "new_name": name, "new_desc": desc, "new_mc": mc, "new_loader": loader,
+            "new_banner_color": banner_color, "new_banner_id": banner_id})).await?; Ok(())
+    }
+    pub async fn admin_edit_upload(&mut self, id: &str, title: &str, desc: &str, mc: &[String], loaders: &[String]) -> Result<()> {
+        self.rpc("admin_edit_upload", json!({"upload": clean_uuid(id)?, "new_title": title, "new_desc": desc, "new_mc": mc, "new_loaders": loaders})).await?; Ok(())
+    }
+    pub async fn admin_delete_creation(&mut self, kind: &str, id: &str) -> Result<()> {
+        self.rpc("admin_delete_creation", json!({"kind": kind, "cid": clean_uuid(id)?})).await?; Ok(())
+    }
+    pub async fn admin_logs_full(&mut self, limit: u32) -> Result<Value> {
+        self.req(Method::GET, "/rest/v1/moderation_logs", &[("select", "id,action,summary,actor_name,subject_name,target,details,created_at".into()),
+            ("order", "created_at.desc".into()), ("limit", limit.min(1000).to_string())], None, None).await
+    }
+    pub async fn owner_delete_logs(&mut self, ids: &[String]) -> Result<u64> {
+        for i in ids { clean_uuid(i)?; }
+        let v = self.rpc("owner_delete_logs", json!({"ids": ids})).await?;
+        Ok(v.as_u64().unwrap_or(0))
+    }
+    pub async fn admin_update_role(&mut self, id: &str, name: &str, color: &str, perms: &[&str]) -> Result<()> {
+        let p: serde_json::Map<String, Value> = perms.iter().map(|k| (k.to_string(), Value::Bool(true))).collect();
+        self.req(Method::PATCH, "/rest/v1/roles", &[("id", format!("eq.{}", clean_uuid(id)?))], Some(json!({"name": name, "color": color, "permissions": p})), None).await?;
+        Ok(())
+    }
+    pub async fn admin_delete_role(&mut self, id: &str) -> Result<()> {
+        self.req(Method::DELETE, "/rest/v1/roles", &[("id", format!("eq.{}", clean_uuid(id)?))], None, None).await?;
+        Ok(())
     }
 }

@@ -9,7 +9,11 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// STCLIENT_DATA_DIR overrides the location (portable installs, tests).
     pub fn new() -> Result<Self> {
+        if let Some(d) = std::env::var_os("STCLIENT_DATA_DIR").filter(|d| !d.is_empty()) {
+            return Ok(Self { root: std::path::PathBuf::from(d) });
+        }
         let dirs = ProjectDirs::from("", "", "STClient").context("no home directory found")?;
         Ok(Self { root: dirs.data_dir().to_path_buf() })
     }

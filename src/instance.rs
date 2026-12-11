@@ -54,7 +54,24 @@ pub struct Instance {
     pub playtime_secs: u64,
     #[serde(default)]
     pub last_played: u64, // unix seconds
+    /// Built-in icon id (see the GUI icon set); None = generated from the name.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub created: u64,
+    /// "Prism Launcher: /home/me/.local/share/PrismLauncher/instances/x" when imported.
+    #[serde(default)]
+    pub imported_from: Option<String>,
+    /// Library entry this instance was installed from.
+    #[serde(default)]
+    pub library_id: Option<String>,
 }
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub const BANNER_EXTS: [&str; 3] = ["png", "jpg", "jpeg"];
 
 fn validate(name: &str) -> Result<()> {
     let ok = !name.is_empty()
@@ -89,9 +106,75 @@ impl Instance {
             installed: vec![],
             playtime_secs: 0,
             last_played: 0,
+            icon: None,
+            created: now(),
+            imported_from: None,
+            library_id: None,
         };
         i.save(paths)?;
         Ok(i)
+    }
+
+    /// Custom banner image, if the user uploaded one.
+    pub fn banner_path(&self, paths: &Paths) -> Option<PathBuf> {
+        BANNER_EXTS.iter().map(|e| Self::dir(paths, &self.name).join(format!("banner.{e}"))).find(|p| p.exists())
+    }
+
+    /// Copies an image in as the instance banner (validated as PNG/JPEG, max 8 MB).
+    pub fn set_banner(paths: &Paths, name: &str, src: &Path) -> Result<()> {
+        let inst = Self::load(paths, name)?;
+        let ext = src.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        if !BANNER_EXTS.contains(&ext.as_str()) { bail!("banners must be PNG or JPEG images"); }
+        let len = std::fs::metadata(src)?.len();
+        if len > 8 << 20 { bail!("banner image is too large (max 8 MB)"); }
+        let mut head = [0u8; 4];
+        use std::io::Read;
+        std::fs::File::open(src)?.read_exact(&mut head)?;
+        let ok = head == [0x89, b'P', b'N', b'G'] || head[..3] == [0xff, 0xd8, 0xff];
+        if !ok { bail!("that file is not a PNG or JPEG image"); }
+        Self::clear_banner(paths, &inst.name)?;
+        std::fs::copy(src, Self::dir(paths, &inst.name).join(format!("banner.{ext}")))?;
+        Ok(())
+    }
+
+    pub fn clear_banner(paths: &Paths, name: &str) -> Result<()> {
+        validate(name)?;
+        for e in BANNER_EXTS { let _ = std::fs::remove_file(Self::dir(paths, name).join(format!("banner.{e}"))); }
+        Ok(())
+    }
+
+    pub fn set_icon(paths: &Paths, name: &str, icon: Option<String>) -> Result<()> {
+        let mut i = Self::load(paths, name)?;
+        i.icon = icon;
+        i.save(paths)
+    }
+
+    pub fn rename(paths: &Paths, from: &str, to: &str) -> Result<Self> {
+        validate(to)?;
+        let mut i = Self::load(paths, from)?;
+        if from == to { return Ok(i); }
+        let dst = Self::dir(paths, to);
+        // case-only renames on case-insensitive file systems: the target "exists" but is the same folder
+        if dst.exists() && !from.eq_ignore_ascii_case(to) { bail!("an instance named '{to}' already exists"); }
+        std::fs::rename(Self::dir(paths, from), &dst).with_context(|| format!("renaming '{from}'"))?;
+        i.name = to.into();
+        i.save(paths)?;
+        Ok(i)
+    }
+
+    /// Exports the whole instance (settings, game files, banner) as a ZIP that STClient can import.
+    pub fn export_zip(paths: &Paths, name: &str, out: &Path) -> Result<u64> {
+        let inst = Self::load(paths, name)?;
+        let root = Self::dir(paths, &inst.name);
+        let skip = |r: &Path| {
+            let s = r.to_string_lossy().replace('\\', "/");
+            s == "game/logs" || s == "game/crash-reports" || s.ends_with(".part")
+        };
+        let files = crate::archive::list_files(&root, &skip)?;
+        let total: u64 = files.iter().map(|f| f.1).sum();
+        let task = crate::progress::start(format!("Exporting {}", inst.name), total);
+        crate::archive::write_zip(&root, &files, out, Some(&task))?;
+        Ok(total)
     }
 
     /// Remember installed items. Updating a project keeps its playtime and removes the old file.
@@ -159,8 +242,22 @@ impl Instance {
         if Self::dir(paths, dst).exists() { bail!("instance '{dst}' already exists"); }
         copy_dir(&Self::dir(paths, src), &Self::dir(paths, dst))?;
         i.name = dst.into();
+        i.created = now();
+        i.playtime_secs = 0;
+        i.last_played = 0;
         i.save(paths)?;
         Ok(i)
+    }
+
+    /// A free instance name based on `base` ("Name", "Name (2)", ...), cleaned to allowed characters.
+    pub fn unique_name(paths: &Paths, base: &str) -> String {
+        let mut b: String = base.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect();
+        b = b.trim().trim_start_matches('.').chars().take(40).collect();
+        if b.is_empty() { b = "Instance".into(); }
+        let mut name = b.clone();
+        let mut n = 2;
+        while Self::dir(paths, &name).exists() { name = format!("{b} ({n})"); n += 1; }
+        name
     }
 
     pub fn delete(paths: &Paths, name: &str) -> Result<()> {
@@ -169,12 +266,15 @@ impl Instance {
     }
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+/// Recursive copy that skips symlinks (never follows them out of the source tree).
+pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
         let to = dst.join(e.file_name());
-        if e.file_type()?.is_dir() { copy_dir(&e.path(), &to)?; } else { std::fs::copy(e.path(), to)?; }
+        let ft = e.file_type()?;
+        if ft.is_symlink() { continue; }
+        if ft.is_dir() { copy_dir(&e.path(), &to)?; } else { std::fs::copy(e.path(), to)?; }
     }
     Ok(())
 }

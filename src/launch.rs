@@ -131,12 +131,20 @@ pub async fn run_instance(paths: &Paths, http: &reqwest::Client, name: &str, off
     let acct = if offline {
         Account::offline(username)
     } else {
-        match auth::active_account(paths, http).await? {
-            Some(a) => a,
-            None => {
-                eprintln!("no Microsoft account signed in; launching offline");
+        match auth::active_account(paths, http).await {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                eprintln!("no account selected; launching offline as {username}");
                 Account::offline(username)
             }
+            // No internet (or Microsoft is down): singleplayer still works with the cached identity.
+            Err(e) => match auth::cached_identity(paths) {
+                Some((name, uuid)) => {
+                    eprintln!("could not refresh the Microsoft session ({e:#}); launching offline as {name}");
+                    Account { username: name, uuid, access_token: "0".into(), user_type: "msa".into() }
+                }
+                None => return Err(e),
+            },
         }
     };
     if acct.user_type != "msa" {

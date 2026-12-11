@@ -63,6 +63,7 @@ pub async fn download_all(http: &reqwest::Client, mut jobs: Vec<Job>, verify: bo
     jobs.retain(|j| seen.insert(j.dest.clone()));
     let total = jobs.len();
     if total == 0 { return Ok(()); }
+    let task = crate::progress::start(label.to_string(), total as u64);
     let mut done = 0usize;
     let mut s = stream::iter(jobs)
         .map(|job| {
@@ -75,6 +76,7 @@ pub async fn download_all(http: &reqwest::Client, mut jobs: Vec<Job>, verify: bo
     while let Some(r) = s.next().await {
         r?;
         done += 1;
+        task.set(done as u64, total as u64);
         if done % 25 == 0 || done == total { eprint!("\r{label}: {done}/{total}"); }
     }
     eprintln!();

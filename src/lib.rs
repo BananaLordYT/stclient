@@ -1,6 +1,9 @@
+pub mod archive;
 pub mod auth;
 pub mod community;
+pub mod device;
 pub mod download;
+pub mod importer;
 pub mod install;
 pub mod instance;
 pub mod java;
@@ -10,7 +13,9 @@ pub mod loader;
 pub mod manifest;
 pub mod mods;
 pub mod paths;
+pub mod progress;
 pub mod skin;
+pub mod updater;
 
 use std::time::Duration;
 

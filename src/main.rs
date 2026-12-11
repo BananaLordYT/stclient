@@ -1,6 +1,15 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use stclient::{auth, community::Community, library, http_client, install, instance::Instance, java, launch, loader::{self, LoaderKind}, manifest, mods::{self, Kind, Source}, paths::Paths};
+use stclient::{auth, community::Community, importer, library, http_client, install, instance::Instance, java, launch, loader::{self, LoaderKind}, manifest, mods::{self, Kind, Source}, paths::Paths, updater};
+
+/// Passwords come from STCLIENT_PASSWORD or one line on stdin (never from the command line, which leaks into history).
+fn read_password() -> Result<String> {
+    if let Ok(p) = std::env::var("STCLIENT_PASSWORD") { return Ok(p); }
+    eprint!("password: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
 
 #[derive(Parser)]
 #[command(name = "stclient", version, about = "STClient: fast Rust Minecraft launcher")]
@@ -47,6 +56,21 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AccountCmd,
     },
+    /// Find and import instances from other launchers
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
+    /// Check for and install STClient updates (GitHub Releases, signed)
+    Update {
+        #[command(subcommand)]
+        cmd: UpdateCmd,
+    },
+    /// Maintainers: sign releases
+    Release {
+        #[command(subcommand)]
+        cmd: ReleaseCmd,
+    },
     /// Launch an instance (signed-in Microsoft account, or offline)
     Launch {
         name: String,
@@ -58,6 +82,61 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum ImportCmd {
+    /// List detected launchers and their instances (never modifies them)
+    Scan,
+    /// Import instance number N (from `import scan` order) or every instance found in --path
+    Run {
+        /// Folder of a launcher/instance (default: scan the usual locations)
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+        /// 1-based instance number as printed by `import scan` / with --path
+        index: usize,
+        name: String,
+        /// Minecraft version, when it was not detected
+        #[arg(long)]
+        version: Option<String>,
+        /// Also install the detected mod loader
+        #[arg(long)]
+        loader: bool,
+        /// Only copy files; download Minecraft later (on first launch)
+        #[arg(long)]
+        skip_download: bool,
+    },
+    /// Import an exported STClient ZIP or a ZIP of a game folder
+    Zip { file: std::path::PathBuf, name: String, #[arg(long)] version: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum UpdateCmd {
+    Check,
+    /// Download and verify the update; it installs on the next start
+    Download,
+    /// Install a downloaded update now
+    Apply,
+}
+
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    /// Create a new signing key (prints the public key to put in release-pubkey.txt)
+    Keygen { out: std::path::PathBuf },
+    /// Write and sign stclient-manifest.json for files given as os:arch:path
+    Prepare {
+        #[arg(long)]
+        key: std::path::PathBuf,
+        #[arg(long, default_value = updater::DEFAULT_REPO)]
+        repo: String,
+        #[arg(long)]
+        version: String,
+        #[arg(long, default_value = "")]
+        notes: String,
+        #[arg(long, default_value = "dist")]
+        out: std::path::PathBuf,
+        files: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum AccountCmd {
     /// Sign in with Microsoft (opens your browser)
     Login {
@@ -65,6 +144,8 @@ enum AccountCmd {
         #[arg(long)]
         device: bool,
     },
+    /// Add a local (offline) Minecraft profile
+    AddLocal { name: String },
     List,
     Use { name: String },
     Remove { name: String },
@@ -88,6 +169,9 @@ enum InstanceCmd {
         version: Option<String>,
     },
     Duplicate { src: String, dst: String },
+    Rename { from: String, to: String },
+    /// Export as a ZIP (settings + all game files) that STClient can import again
+    Export { name: String, out: std::path::PathBuf },
     Delete { name: String },
 }
 
@@ -112,6 +196,10 @@ enum LibraryCmd {
 
 #[derive(Subcommand)]
 enum CommunityCmd {
+    /// Create an STClient account (username + password; password read from stdin or STCLIENT_PASSWORD)
+    Register { username: String },
+    /// Sign in with an STClient username and password
+    PasswordLogin { username: String },
     /// Sign in to the community with your Microsoft account
     Login,
     Logout,
@@ -245,6 +333,14 @@ async fn main() -> Result<()> {
                 Instance::duplicate(&paths, &src, &dst)?;
                 println!("duplicated '{src}' -> '{dst}'");
             }
+            InstanceCmd::Rename { from, to } => {
+                Instance::rename(&paths, &from, &to)?;
+                println!("renamed '{from}' -> '{to}'");
+            }
+            InstanceCmd::Export { name, out } => {
+                let bytes = Instance::export_zip(&paths, &name, &out)?;
+                println!("exported '{name}' ({} MB of files) to {}", bytes >> 20, out.display());
+            }
             InstanceCmd::Delete { name } => {
                 Instance::delete(&paths, &name)?;
                 println!("deleted '{name}'");
@@ -258,6 +354,7 @@ async fn main() -> Result<()> {
                     kind,
                     mc_version: inst.as_ref().map(|i| i.mc_version.clone()),
                     loader: inst.as_ref().and_then(|i| i.loader.as_ref().map(|l| l.kind.clone())),
+                    category: None,
                 };
                 let key = mods::cf_key(&paths);
                 let (results, warnings) = mods::search_all(&http, key.as_deref(), source, &filter, 0).await;
@@ -306,6 +403,16 @@ async fn main() -> Result<()> {
         Cmd::Community { cmd } => {
             let mut c = Community::new(&paths, http.clone());
             match cmd {
+                CommunityCmd::Register { username } => {
+                    let pw = read_password()?;
+                    c.register(&username, &pw).await?;
+                    println!("account created; signed in as {username}");
+                }
+                CommunityCmd::PasswordLogin { username } => {
+                    let pw = read_password()?;
+                    c.login_password(&username, &pw).await?;
+                    println!("signed in as {username}");
+                }
                 CommunityCmd::Login => {
                     let acct = auth::active_account(&paths, &http).await?.context("sign in first: stclient account login")?;
                     c.sign_in_with_minecraft(&acct.access_token).await?;
@@ -379,6 +486,10 @@ async fn main() -> Result<()> {
                 let name = auth::login(&paths, &http, device).await?;
                 println!("signed in as {name}");
             }
+            AccountCmd::AddLocal { name } => {
+                auth::add_local(&paths, &name)?;
+                println!("local profile '{name}' added and selected");
+            }
             AccountCmd::List => {
                 for (n, active) in auth::list(&paths) {
                     println!("{} {n}", if active { "*" } else { " " });
@@ -386,6 +497,81 @@ async fn main() -> Result<()> {
             }
             AccountCmd::Use { name } => auth::set_active(&paths, &name)?,
             AccountCmd::Remove { name } => auth::remove(&paths, &name)?,
+        },
+        Cmd::Import { cmd } => match cmd {
+            ImportCmd::Scan => {
+                let p = paths.clone();
+                let found = tokio::task::spawn_blocking(move || importer::scan(&p)).await?;
+                let mut n = 0;
+                for d in &found {
+                    println!("{}{}  ({})", d.launcher, if d.known { "" } else { "  [detected]" }, d.root.display());
+                    for c in &d.instances {
+                        n += 1;
+                        let v = c.mc_version.as_deref().unwrap_or("?");
+                        let l = c.loader.as_deref().unwrap_or("vanilla");
+                        let counts: Vec<String> = c.counts.iter().map(|(k, v)| format!("{v} {k}")).collect();
+                        println!("  {n:>3}. {:<28} {v:<10} {l:<9} {}", c.name, counts.join(", "));
+                        if let Some(pr) = &c.problem { println!("       ! {pr}"); }
+                    }
+                }
+                if n == 0 { println!("no Minecraft instances found"); }
+            }
+            ImportCmd::Run { path, index, name, version, loader, skip_download } => {
+                let p = paths.clone();
+                let found = match path {
+                    Some(dir) => vec![importer::inspect(&dir)?],
+                    None => tokio::task::spawn_blocking(move || importer::scan(&p)).await?,
+                };
+                let (launcher, c) = found.iter().flat_map(|d| d.instances.iter().map(move |c| (d.launcher.clone(), c.clone())))
+                    .nth(index.saturating_sub(1)).context("no instance with that number")?;
+                let mc = version.or(c.mc_version.clone()).context("Minecraft version not detected; pass --version")?;
+                let (p2, c2, n2, mc2, l2) = (paths.clone(), c.clone(), name.clone(), mc.clone(), launcher.clone());
+                let mut inst = tokio::task::spawn_blocking(move || importer::import(&p2, &c2, &n2, &mc2, 4096, &l2)).await??;
+                println!("imported '{}' from {launcher} ({})", inst.name, c.game_dir.display());
+                if skip_download { return Ok(()); }
+                install::install_version(&paths, &http, &mc, false).await?;
+                if loader {
+                    if let Some(kind) = c.loader.as_deref().and_then(LoaderKind::parse) {
+                        let l = loader::install_loader(&paths, &http, kind, &mc, c.loader_version.as_deref(), None).await?;
+                        println!("installed {} {}", l.kind, l.version);
+                        inst.loader = Some(l);
+                        inst.save(&paths)?;
+                    }
+                }
+            }
+            ImportCmd::Zip { file, name, version } => {
+                let p = paths.clone();
+                let inst = tokio::task::spawn_blocking(move || importer::import_zip(&p, &file, &name, version.as_deref())).await??;
+                println!("imported '{}' (Minecraft {})", inst.name, inst.mc_version);
+            }
+        },
+        Cmd::Update { cmd } => match cmd {
+            UpdateCmd::Check => match updater::check(&paths, &http).await? {
+                Some(a) => println!("update available: {} -> {} ({} MB)", updater::CURRENT, a.version, a.asset.size >> 20),
+                None => println!("STClient {} is up to date", updater::CURRENT),
+            },
+            UpdateCmd::Download => match updater::check(&paths, &http).await? {
+                Some(a) => { let s = updater::download(&paths, &http, &a).await?; println!("STClient {} downloaded and verified; it installs on the next start", s.version); }
+                None => println!("STClient {} is up to date", updater::CURRENT),
+            },
+            UpdateCmd::Apply => match updater::install_staged(&paths)? {
+                Some(p) => println!("updated; installed at {}", p.display()),
+                None => println!("no downloaded update"),
+            },
+        },
+        Cmd::Release { cmd } => match cmd {
+            ReleaseCmd::Keygen { out } => println!("public key: {}", updater::keygen(&out)?),
+            ReleaseCmd::Prepare { key, repo, version, notes, out, files } => {
+                let mut list = vec![];
+                for f in files {
+                    let mut it = f.splitn(3, ':');
+                    let (os, arch, path) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+                    if os.is_empty() || arch.is_empty() || path.is_empty() { anyhow::bail!("files are os:arch:path, e.g. linux:x86_64:target/release/stclient-gui"); }
+                    list.push((os.to_string(), arch.to_string(), std::path::PathBuf::from(path)));
+                }
+                updater::prepare_release(&key, &repo, &version, &notes, &list, &out)?;
+                println!("wrote {} and its signature to {}; upload both plus the builds to release v{version}", updater::MANIFEST, out.display());
+            }
         },
         Cmd::Launch { name, offline, username } => {
             let status = launch::run_instance(&paths, &http, &name, offline, &username).await.with_context(|| format!("could not launch '{name}'"))?;

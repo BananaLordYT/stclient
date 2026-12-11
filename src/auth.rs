@@ -1,5 +1,6 @@
 //! Microsoft -> Xbox Live -> XSTS -> Minecraft services login (device-code flow).
 use crate::{launch::Account, paths::Paths};
+// Account store: Microsoft accounts (tokens) and local offline profiles, in <data>/accounts.json (0600).
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
@@ -23,6 +24,16 @@ pub struct Stored {
     pub mc_token: Option<String>,
     #[serde(default)]
     pub mc_expires: u64,
+    /// Local (offline) profile: no Microsoft login, launches in offline mode.
+    #[serde(default)]
+    pub local: bool,
+}
+
+pub struct AccountInfo {
+    pub username: String,
+    pub uuid: String,
+    pub active: bool,
+    pub local: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -249,6 +260,7 @@ async fn complete(paths: &Paths, http: &reqwest::Client, resp: &Value) -> Result
         refresh_token: resp["refresh_token"].as_str().context("no refresh token")?.to_string(),
         mc_token: Some(mc_token),
         mc_expires: now() + expires,
+        local: false,
     };
     let mut st = load(paths);
     st.accounts.retain(|a| a.uuid != uuid);
@@ -264,6 +276,9 @@ pub async fn active_account(paths: &Paths, http: &reqwest::Client) -> Result<Opt
     let Some(active) = st.active.clone() else { return Ok(None) };
     let Some(idx) = st.accounts.iter().position(|a| a.uuid == active) else { return Ok(None) };
     let acc = &mut st.accounts[idx];
+    if acc.local {
+        return Ok(Some(Account::offline(&acc.username)));
+    }
 
     if let Some(t) = &acc.mc_token {
         if acc.mc_expires > now() + 300 {
@@ -285,6 +300,40 @@ pub async fn active_account(paths: &Paths, http: &reqwest::Client) -> Result<Opt
     acc.username = name.clone();
     save(paths, &st)?;
     Ok(Some(Account { username: name, uuid, access_token: tok, user_type: "msa".into() }))
+}
+
+/// Adds (or re-activates) a local offline profile. Names follow Minecraft's rules: 3-16 of A-Z a-z 0-9 _.
+pub fn add_local(paths: &Paths, name: &str) -> Result<()> {
+    let ok = (3..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok { bail!("local names are 3-16 letters, numbers or _"); }
+    let acct = Account::offline(name);
+    let mut st = load(paths);
+    st.accounts.retain(|a| a.uuid != acct.uuid);
+    st.accounts.push(Stored { uuid: acct.uuid.clone(), username: name.into(), refresh_token: String::new(), mc_token: None, mc_expires: 0, local: true });
+    st.active = Some(acct.uuid);
+    save(paths, &st)
+}
+
+pub fn accounts(paths: &Paths) -> Vec<AccountInfo> {
+    let st = load(paths);
+    st.accounts.iter().map(|a| AccountInfo {
+        username: a.username.clone(),
+        uuid: a.uuid.clone(),
+        active: st.active.as_deref() == Some(a.uuid.as_str()),
+        local: a.local,
+    }).collect()
+}
+
+/// The active account is a signed-in Microsoft account (not a local profile).
+pub fn active_is_microsoft(paths: &Paths) -> bool {
+    accounts(paths).iter().any(|a| a.active && !a.local)
+}
+
+/// Name and UUID of the active account without touching the network (for offline play).
+pub fn cached_identity(paths: &Paths) -> Option<(String, String)> {
+    let st = load(paths);
+    let id = st.active.as_deref()?;
+    st.accounts.iter().find(|a| a.uuid == id).map(|a| (a.username.clone(), a.uuid.clone()))
 }
 
 pub fn list(paths: &Paths) -> Vec<(String, bool)> {

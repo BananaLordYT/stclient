@@ -55,6 +55,45 @@ pub struct Project {
     pub author: String,
     pub downloads: u64,
     pub url: String,
+    pub icon_url: Option<String>,
+    pub categories: Vec<String>,
+    /// Minecraft versions / loaders the project lists (for compatibility badges before installing).
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+}
+
+const LOADERS: [&str; 5] = ["fabric", "quilt", "forge", "neoforge", "liteloader"];
+
+impl Project {
+    /// None = unknown, Some(false) = clearly not for this instance.
+    pub fn compatible(&self, mc: Option<&str>, loader: Option<&str>, kind: Kind) -> Option<bool> {
+        let mut known = false;
+        if let Some(v) = mc {
+            if !self.game_versions.is_empty() {
+                known = true;
+                if !self.game_versions.iter().any(|g| g == v) { return Some(false); }
+            }
+        }
+        if kind == Kind::Mod {
+            if let Some(l) = loader {
+                if !self.loaders.is_empty() {
+                    known = true;
+                    let ok = self.loaders.iter().any(|x| x == l || (l == "quilt" && x == "fabric"));
+                    if !ok { return Some(false); }
+                }
+            }
+        }
+        if known { Some(true) } else { None }
+    }
+}
+
+/// Category choices for the Content browser (Modrinth slugs; CurseForge is matched by name).
+pub fn categories(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Mod => &["adventure", "decoration", "economy", "equipment", "food", "game-mechanics", "library", "magic", "management", "minigame", "mobs", "optimization", "social", "storage", "technology", "transportation", "utility", "worldgen"],
+        Kind::Resourcepack => &["16x", "32x", "64x", "128x", "realistic", "simplistic", "themed", "vanilla-like", "combat", "cursed", "decoration", "gui", "fonts", "audio", "models"],
+        Kind::Shader => &["cartoon", "cursed", "fantasy", "realistic", "semi-realistic", "vanilla-like", "potato", "low", "medium", "high"],
+    }
 }
 
 #[derive(Clone)]
@@ -63,6 +102,7 @@ pub struct Filter {
     pub kind: Kind,
     pub mc_version: Option<String>,
     pub loader: Option<String>, // fabric | quilt | forge | neoforge
+    pub category: Option<String>,
 }
 
 pub fn fmt_count(n: u64) -> String {
@@ -82,12 +122,26 @@ pub fn cf_key(paths: &Paths) -> Option<String> {
 }
 
 fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
+fn strs(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() }
+
+/// CurseForge category id for a Modrinth-style slug, by name ("game-mechanics" ~ "Game Mechanics").
+async fn cf_category(http: &reqwest::Client, key: &str, kind: Kind, slug: &str) -> Option<u64> {
+    let v: Value = http.get(format!("{CURSEFORGE}/categories")).header("x-api-key", key)
+        .query(&[("gameId", "432".to_string()), ("classId", kind.cf_class().to_string())])
+        .send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    let want = slug.replace('-', " ").to_lowercase();
+    v["data"].as_array()?.iter().find(|c| {
+        let n = c["name"].as_str().unwrap_or("").to_lowercase();
+        n == want || n.replace('/', " ").contains(&want)
+    }).and_then(|c| c["id"].as_u64())
+}
 
 // ---------------- search ----------------
 
 async fn search_modrinth(http: &reqwest::Client, f: &Filter, offset: u32) -> Result<Vec<Project>> {
     let mut facets = vec![vec![format!("project_type:{}", f.kind.modrinth())]];
     if let Some(v) = &f.mc_version { facets.push(vec![format!("versions:{v}")]); }
+    if let Some(c) = &f.category { facets.push(vec![format!("categories:{c}")]); }
     if f.kind == Kind::Mod {
         if let Some(l) = &f.loader {
             let mut alts = vec![format!("categories:{l}")];
@@ -110,6 +164,10 @@ async fn search_modrinth(http: &reqwest::Client, f: &Filter, offset: u32) -> Res
         author: s(&h["author"]),
         downloads: h["downloads"].as_u64().unwrap_or(0),
         url: format!("https://modrinth.com/{}/{}", s(&h["project_type"]), s(&h["slug"])),
+        icon_url: h["icon_url"].as_str().filter(|u| !u.is_empty()).map(String::from),
+        categories: strs(&h["display_categories"]).into_iter().filter(|c| !LOADERS.contains(&c.as_str())).collect(),
+        game_versions: strs(&h["versions"]),
+        loaders: strs(&h["categories"]).into_iter().filter(|c| LOADERS.contains(&c.as_str())).collect(),
     }).collect())
 }
 
@@ -131,6 +189,12 @@ async fn search_curseforge(http: &reqwest::Client, key: &str, f: &Filter, offset
     if f.kind == Kind::Mod {
         if let Some(c) = f.loader.as_deref().and_then(cf_loader) { q.push(("modLoaderType", c.to_string())); }
     }
+    if let Some(cat) = &f.category {
+        match cf_category(http, key, f.kind, cat).await {
+            Some(id) => q.push(("categoryId", id.to_string())),
+            None => return Ok(vec![]), // CurseForge has no such category: show nothing rather than everything
+        }
+    }
     let v: Value = http
         .get(format!("{CURSEFORGE}/mods/search"))
         .header("x-api-key", key)
@@ -145,6 +209,18 @@ async fn search_curseforge(http: &reqwest::Client, key: &str, f: &Filter, offset
         author: s(&h["authors"][0]["name"]),
         downloads: h["downloadCount"].as_f64().unwrap_or(0.0) as u64,
         url: s(&h["links"]["websiteUrl"]),
+        icon_url: h["logo"]["thumbnailUrl"].as_str().filter(|u| !u.is_empty()).map(String::from),
+        categories: h["categories"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(String::from)).collect(),
+        game_versions: {
+            let mut v: Vec<String> = h["latestFilesIndexes"].as_array().into_iter().flatten().filter_map(|x| x["gameVersion"].as_str().map(String::from)).collect();
+            v.sort(); v.dedup(); v
+        },
+        loaders: {
+            let mut v: Vec<String> = h["latestFilesIndexes"].as_array().into_iter().flatten()
+                .filter_map(|x| match x["modLoader"].as_u64() { Some(1) => Some("forge"), Some(4) => Some("fabric"), Some(5) => Some("quilt"), Some(6) => Some("neoforge"), _ => None })
+                .map(String::from).collect();
+            v.sort(); v.dedup(); v
+        },
     }).collect())
 }
 
@@ -269,6 +345,10 @@ pub async fn install(
     if kind == Kind::Mod && loader.is_none() {
         bail!("install a mod loader into '{}' first", inst.name);
     }
+    let src_name = match source { Source::Modrinth => "modrinth", Source::CurseForge => "curseforge" };
+    if inst.installed.iter().any(|m| m.source == src_name && m.id == id) {
+        bail!("already installed in '{}'", inst.name);
+    }
     let mc = Some(inst.mc_version.as_str());
     let dir = inst.game_dir(paths).join(kind.folder());
     let mut queue = vec![(source, id.to_string(), kind)];
@@ -278,6 +358,9 @@ pub async fn install(
 
     while let Some((src, pid, k)) = queue.pop() {
         if seen.len() >= 40 || !seen.insert(format!("{src:?}:{pid}")) { continue; }
+        // a dependency that is already installed is not downloaded again
+        let sname = match src { Source::Modrinth => "modrinth", Source::CurseForge => "curseforge" };
+        if !first && inst.installed.iter().any(|m| m.source == sname && m.id == pid) { continue; }
         let resolved = match src {
             Source::Modrinth => modrinth_file(http, &pid, k, mc, loader).await,
             Source::CurseForge => match cf_key {
