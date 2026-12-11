@@ -1,5 +1,6 @@
 // Shared helpers for the STClient storage Edge Functions.
-// R2 credentials live ONLY in Supabase secrets; the launcher never sees them.
+// Storage is Backblaze B2 (S3-compatible API), private bucket "stclient-files" in EU Central.
+// B2 credentials live ONLY in Supabase secrets (B2_KEY_ID, B2_APPLICATION_KEY); the launcher never sees them.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { AwsClient } from "npm:aws4fetch@^1.0.18";
 
@@ -22,6 +23,8 @@ const has = (names: string[], re: RegExp) => names.some((n) => re.test(n));
 
 // Library "overrides" ZIPs may only touch these top-level entries (the launcher enforces the same list).
 export const OVERRIDE_ROOTS = ["config", "resourcepacks", "shaderpacks", "options.txt"];
+// Complete instance parts may contain anything except launcher-managed data (the launcher enforces the same list).
+export const INSTANCE_DENY_ROOTS = ["versions", "libraries", "assets", "natives", "logs", "crash-reports", ".fabric", ".mixin.out", "instance.json"];
 
 export const RULES: Record<string, Rule> = {
   mod: {
@@ -44,6 +47,18 @@ export const RULES: Record<string, Rule> = {
     exts: [".zip"], max: MAX_BYTES, kind: "zip",
     check: (n) => (has(n, /^shaders\//) ? null : "a shader pack needs a top-level shaders/ folder"),
   },
+  // A complete Library instance is uploaded as one or more independent ZIP parts (each <= 50 MB).
+  instance: {
+    exts: [".zip"], max: MAX_BYTES, kind: "zip",
+    check: (n) => {
+      for (const name of n) {
+        const root = name.split("/")[0].toLowerCase();
+        if (INSTANCE_DENY_ROOTS.includes(root)) return `"${name}" is launcher data, not instance content`;
+        if (/\.(exe|dll|so|dylib|sh|bat|cmd|ps1|vbs|msi|scr|com)$/i.test(name)) return `"${name}" is an executable file and is not allowed`;
+      }
+      return null;
+    },
+  },
   library: {
     exts: [".zip"], max: MAX_BYTES, kind: "zip",
     check: (n) => {
@@ -55,6 +70,8 @@ export const RULES: Record<string, Rule> = {
     },
   },
   thumbnail: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
+  banner: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
+  avatar: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: 2 * MB, kind: "image" },
   screenshot: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
 };
 
@@ -102,10 +119,13 @@ export async function permsOf(uid: string) {
   const perms = ((role as { permissions?: Record<string, boolean> } | null)?.permissions ?? {}) as Record<string, boolean>;
   const { data: b } = await admin.from("bans").select("until").eq("user_id", uid).maybeSingle();
   const banned = !!b && (b.until === null || new Date(b.until as string) > new Date());
+  // device bans are part of is_banned() in the database
+  const { data: isb } = await admin.rpc("is_banned", { uid });
   return {
     isCreator: !!p?.is_creator,
     staff: perms.admin === true || perms.manage_uploads === true,
-    banned,
+    banned: banned || isb === true,
+    admin: perms.admin === true || perms.owner === true,
   };
 }
 
@@ -117,25 +137,27 @@ export function sanitizeName(n: string): string {
 export const extOf = (n: string) => (n.lastIndexOf(".") < 0 ? "" : n.slice(n.lastIndexOf(".")).toLowerCase());
 export const mbText = (n: number) => `${(n / MB).toFixed(1)} MB`;
 
-// ---------------------------------------------------------------- R2 (S3 API)
+// ---------------------------------------------------------------- Backblaze B2 (S3 API)
 let _aws: AwsClient | null = null;
+const region = () => Deno.env.get("B2_REGION") ?? "eu-central-003";
 function aws(): AwsClient {
   if (!_aws) {
     _aws = new AwsClient({
-      accessKeyId: need("R2_ACCESS_KEY_ID"),
-      secretAccessKey: need("R2_SECRET_ACCESS_KEY"),
+      accessKeyId: need("B2_KEY_ID"),
+      secretAccessKey: need("B2_APPLICATION_KEY"),
       service: "s3",
-      region: "auto",
+      region: region(),
     });
   }
   return _aws;
 }
-const bucket = () => need("R2_BUCKET");
+const bucket = () => Deno.env.get("B2_BUCKET") ?? "stclient-files";
+const endpoint = () => Deno.env.get("B2_ENDPOINT") ?? `https://s3.${region()}.backblazeb2.com`;
 const encKey = (key: string) => key.split("/").map(encodeURIComponent).join("/");
-const objectUrl = (key: string) => `https://${need("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${bucket()}/${encKey(key)}`;
+const objectUrl = (key: string) => `${endpoint()}/${bucket()}/${encKey(key)}`;  // path-style
 
 /** Time-limited URL the launcher can use without any credentials. */
-export async function r2Presign(method: "GET" | "PUT", key: string, expires: number, query: Record<string, string> = {}) {
+export async function storagePresign(method: "GET" | "PUT", key: string, expires: number, query: Record<string, string> = {}) {
   const url = new URL(objectUrl(key));
   url.searchParams.set("X-Amz-Expires", String(expires));
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
@@ -143,24 +165,24 @@ export async function r2Presign(method: "GET" | "PUT", key: string, expires: num
   return signed.url;
 }
 /** Object size in bytes, or null when it does not exist. */
-export async function r2Head(key: string): Promise<number | null> {
+export async function storageHead(key: string): Promise<number | null> {
   const r = await aws().fetch(objectUrl(key), { method: "HEAD" });
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`R2 HEAD failed (${r.status})`);
+  if (!r.ok) throw new Error(`storage HEAD failed (${r.status})`);
   return Number(r.headers.get("content-length") ?? 0);
 }
-export async function r2Get(key: string): Promise<Uint8Array> {
+export async function storageGet(key: string): Promise<Uint8Array> {
   const r = await aws().fetch(objectUrl(key));
-  if (!r.ok) throw new Error(`R2 GET failed (${r.status})`);
+  if (!r.ok) throw new Error(`storage GET failed (${r.status})`);
   return new Uint8Array(await r.arrayBuffer());
 }
-export async function r2Copy(from: string, to: string) {
+export async function storageCopy(from: string, to: string) {
   const r = await aws().fetch(objectUrl(to), { method: "PUT", headers: { "x-amz-copy-source": `/${bucket()}/${encKey(from)}` } });
-  if (!r.ok) throw new Error(`R2 copy failed (${r.status})`);
+  if (!r.ok) throw new Error(`storage copy failed (${r.status})`);
 }
-export async function r2Delete(key: string) {
+export async function storageDelete(key: string) {
   const r = await aws().fetch(objectUrl(key), { method: "DELETE" });
-  if (!r.ok && r.status !== 404) throw new Error(`R2 delete failed (${r.status})`);
+  if (!r.ok && r.status !== 404) throw new Error(`storage delete failed (${r.status})`);
 }
 
 // ---------------------------------------------------------------- content inspection
@@ -211,3 +233,12 @@ export function inspectZip(buf: Uint8Array): { names: string[] } | string {
   if (total > 1024 * MB) return "the archive expands to more than 1 GB";
   return { names };
 }
+
+// ---------------------------------------------------------------- devices
+/** Caller IP as seen by the Supabase edge (not forgeable by the client). */
+export function clientIp(req: Request): string | null {
+  const f = req.headers.get("x-forwarded-for") ?? "";
+  const ip = f.split(",")[0].trim() || req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "";
+  return /^[0-9a-fA-F.:]{3,45}$/.test(ip) ? ip : null;
+}
+export const DEVICE_RE = /^[0-9a-f]{64}$/;

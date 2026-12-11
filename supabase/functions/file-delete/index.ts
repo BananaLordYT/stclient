@@ -1,9 +1,9 @@
-// Deletes a file's bytes from R2 and its metadata row.
+// Deletes a file's bytes from storage and its metadata row.
 // Owners may delete their own files; staff (manage_uploads) may delete any.
 // A file that belongs to a PUBLISHED upload/library entry cannot be deleted directly:
 // delete or remove the entry first (that schedules the file for deletion too).
 //   POST { file_id }  ->  { ok: true }
-import { admin, fail, getUser, json, permsOf, preflight, r2Delete, readJson } from "../_shared/lib.ts";
+import { admin, fail, getUser, json, permsOf, preflight, storageDelete, readJson } from "../_shared/lib.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return preflight();
@@ -29,7 +29,7 @@ Deno.serve(async (req) => {
       return fail(409, "this file belongs to a published entry; delete or remove the entry first");
     }
 
-    await r2Delete(f.object_key as string);
+    await storageDelete(f.object_key as string);
     const { error } = await admin.from("file_objects").delete().eq("id", fileId);
     if (error) throw error;
     return json({ ok: true });

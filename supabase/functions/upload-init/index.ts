@@ -1,8 +1,8 @@
 // Step 1 of an upload. Checks who you are, what you may upload and how big it is,
-// records the file in Supabase, and returns a short-lived presigned R2 URL.
+// records the file in Supabase, and returns a short-lived presigned storage URL.
 //   POST { purpose, filename, size, sha256 }  ->  { file_id, upload_url, expires_in, max_bytes }
 // Deploy: supabase functions deploy upload-init --no-verify-jwt   (auth is verified inside)
-import { admin, extOf, fail, getUser, json, MAX_PENDING, mbText, permsOf, preflight, r2Presign, readJson, RULES, sanitizeName, UPLOAD_URL_TTL, USER_QUOTA } from "../_shared/lib.ts";
+import { admin, extOf, fail, getUser, json, MAX_PENDING, mbText, permsOf, preflight, storagePresign, readJson, RULES, sanitizeName, UPLOAD_URL_TTL, USER_QUOTA } from "../_shared/lib.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return preflight();
@@ -19,7 +19,12 @@ Deno.serve(async (req) => {
 
     const who = await permsOf(user.id);
     if (who.banned) return fail(403, "your account is banned from uploading");
-    if (!who.isCreator && !who.staff) return fail(403, "only approved creators can upload; apply under Mods > Community");
+    // Profile pictures/banners: every STClient account. Banners for a Library entry, instance parts and
+    // other community files: approved creators and staff only (suspended creators have is_creator = false).
+    const personal = purpose === "avatar" || (purpose === "banner" && body.for_profile === true);
+    if (!personal && !who.isCreator && !who.staff) {
+      return fail(403, "only approved creators can publish; apply for creator permissions in Library");
+    }
 
     const name = sanitizeName(String(body.filename ?? ""));
     if (!name) return fail(400, "missing file name");
@@ -48,7 +53,7 @@ Deno.serve(async (req) => {
     });
     if (error) throw error;
 
-    const url = await r2Presign("PUT", key, UPLOAD_URL_TTL);
+    const url = await storagePresign("PUT", key, UPLOAD_URL_TTL);
     return json({ file_id: id, upload_url: url, expires_in: UPLOAD_URL_TTL, max_bytes: rule.max });
   } catch (e) {
     console.error("upload-init", e);
