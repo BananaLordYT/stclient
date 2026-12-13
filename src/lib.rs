@@ -1,7 +1,9 @@
 pub mod archive;
+pub mod banners;
 pub mod auth;
 pub mod community;
 pub mod device;
+pub mod discord;
 pub mod download;
 pub mod importer;
 pub mod install;
@@ -14,6 +16,10 @@ pub mod manifest;
 pub mod mods;
 pub mod paths;
 pub mod progress;
+pub mod realtime;
+pub mod recent;
+pub mod crash;
+pub mod backup;
 pub mod skin;
 pub mod updater;
 

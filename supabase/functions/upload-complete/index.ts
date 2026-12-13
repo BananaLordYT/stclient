@@ -35,7 +35,10 @@ Deno.serve(async (req) => {
     if (size !== row.declared_size) return await reject(row, `the uploaded size (${size} bytes) differs from the declared size (${row.declared_size} bytes)`);
 
     const buf = await storageGet(row.object_key);
-    if (!looksLike(rule.kind, buf)) return await reject(row, `the content is not a real ${rule.kind === "zip" ? ".jar/.zip" : "image"} file (${extOf(row.filename)} extension does not match)`);
+    if (!looksLike(rule.kind, buf)) {
+      if (rule.kind === "any") return await reject(row, "programs cannot be sent in chat");
+      return await reject(row, `the content is not a real ${rule.kind === "zip" ? ".jar/.zip" : "image"} file (${extOf(row.filename)} extension does not match)`);
+    }
 
     if (rule.kind === "zip") {
       const z = inspectZip(buf);

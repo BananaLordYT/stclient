@@ -382,7 +382,7 @@ async fn main() -> Result<()> {
             let mut c = Community::new(&paths, http.clone());
             match cmd {
                 LibraryCmd::Search { query, official } => {
-                    let v = c.library_search(query.as_deref().unwrap_or(""), if official { Some(true) } else { None }).await?;
+                    let v = c.library_search(query.as_deref().unwrap_or(""), if official { Some(true) } else { None }, None).await?;
                     for e in v.as_array().into_iter().flatten() {
                         let badge = if e["official"] == true { " [OFFICIAL]" } else { "" };
                         println!("{}{} by {}  ({} {}, {} downloads)", e["name"].as_str().unwrap_or("?"), badge, e["creator_name"].as_str().unwrap_or("?"), e["mc_version"].as_str().unwrap_or("?"), e["loader"].as_str().unwrap_or("vanilla"), e["downloads"]);

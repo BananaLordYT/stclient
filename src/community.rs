@@ -129,6 +129,13 @@ impl Community {
 
     pub fn user_id(&self) -> Result<String> { self.uid() }
 
+    /// For the live (Realtime) connection: project URL, key, a fresh user token and its expiry.
+    pub async fn realtime_auth(&mut self) -> Result<(String, String, String, u64)> {
+        self.ensure_fresh().await?;
+        let s = self.session.as_ref().context("not signed in")?;
+        Ok((self.url.clone(), self.key.clone(), s.access_token.clone(), s.expires_at))
+    }
+
     /// Signs in with a Minecraft access token. The server verifies it with Mojang and returns a
     /// one-time token that we exchange for a regular Supabase session.
     pub async fn sign_in_with_minecraft(&mut self, mc_token: &str) -> Result<()> {
@@ -157,6 +164,15 @@ impl Community {
         Ok(())
     }
 
+    /// The server I'm on and my game ("1.21.1 Fabric"), visible to friends only; None clears it.
+    pub async fn set_game_presence(&mut self, server: Option<&str>, game: Option<&str>) -> Result<()> {
+        self.rpc("set_game_presence", json!({"server": server, "game": game})).await?;
+        Ok(())
+    }
+    /// Game presence of my friends (row-level security returns only friends).
+    pub async fn friends_games(&mut self) -> Result<Value> {
+        self.req(Method::GET, "/rest/v1/game_presence", &[("select", "user_id,server,game,updated_at".into())], None, None).await
+    }
     pub async fn update_profile(&mut self, display_name: Option<&str>, friends_only_messages: Option<bool>) -> Result<()> {
         let uid = self.uid()?;
         let mut patch = serde_json::Map::new();
@@ -227,6 +243,16 @@ impl Community {
         self.req(Method::POST, "/rest/v1/upload_likes", &[], Some(json!({"upload_id": clean_uuid(upload_id)?, "user_id": uid})), None).await?;
         Ok(())
     }
+    /// Likes or unlikes a Library instance ("library") or community upload ("upload"). Returns (liked, total).
+    pub async fn like_toggle(&mut self, target_type: &str, id: &str) -> Result<(bool, u64)> {
+        let v = self.rpc("like_toggle", json!({"target_type": target_type, "target_id": clean_uuid(id)?})).await?;
+        Ok((v["liked"].as_bool().unwrap_or(false), v["likes"].as_u64().unwrap_or(0)))
+    }
+    /// Ids of the things I liked.
+    pub async fn my_likes(&mut self, target_type: &str) -> Result<Vec<String>> {
+        let v = self.rpc("my_likes", json!({"target_type": target_type})).await?;
+        Ok(v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect())
+    }
     pub async fn comment(&mut self, upload_id: &str, body: &str) -> Result<()> {
         let uid = self.uid()?;
         self.req(Method::POST, "/rest/v1/upload_comments", &[], Some(json!({"upload_id": clean_uuid(upload_id)?, "user_id": uid, "body": body})), None).await?;
@@ -244,7 +270,7 @@ impl Community {
     pub async fn friends(&mut self) -> Result<Value> {
         let uid = self.uid()?;
         self.req(Method::GET, "/rest/v1/friendships", &[
-            ("select", "requester,addressee,status,req:profiles!friendships_requester_fkey(username,status,activity,last_seen),addr:profiles!friendships_addressee_fkey(username,status,activity,last_seen)".into()),
+            ("select", "requester,addressee,status,req:profiles!friendships_requester_fkey(id,username,status,activity,last_seen,about,custom_status,avatar_id,created_at),addr:profiles!friendships_addressee_fkey(id,username,status,activity,last_seen,about,custom_status,avatar_id,created_at)".into()),
             ("or", format!("(requester.eq.{uid},addressee.eq.{uid})")),
         ], None, None).await
     }
@@ -322,13 +348,13 @@ impl Community {
     pub async fn conversations(&mut self) -> Result<Value> {
         let uid = self.uid()?;
         self.req(Method::GET, "/rest/v1/conversation_members", &[
-            ("select", "conversation:conversations(id,is_group,name,created_at,members:conversation_members(user:profiles(username)))".into()),
+            ("select", "conversation:conversations(id,is_group,name,created_at,created_by,members:conversation_members(user:profiles(id,username)))".into()),
             ("user_id", format!("eq.{uid}")),
         ], None, None).await
     }
     pub async fn messages_of(&mut self, conversation: &str) -> Result<Value> {
         self.req(Method::GET, "/rest/v1/messages", &[
-            ("select", "id,body,created_at,sender:profiles(username)".into()),
+            ("select", "*,sender:profiles(id,username)".into()),
             ("conversation_id", format!("eq.{}", clean_uuid(conversation)?)),
             ("order", "created_at.desc".into()), ("limit", "100".into()),
         ], None, None).await
@@ -336,6 +362,51 @@ impl Community {
     pub async fn send_message(&mut self, conversation: &str, text: &str) -> Result<()> {
         let uid = self.uid()?;
         self.req(Method::POST, "/rest/v1/messages", &[], Some(json!({"conversation_id": clean_uuid(conversation)?, "sender_id": uid, "body": text})), None).await?;
+        Ok(())
+    }
+    /// Sends a picture or file (max 50 MB, stored on B2) with optional text.
+    pub async fn send_message_file(&mut self, conversation: &str, text: &str, file: &Path) -> Result<()> {
+        let uid = self.uid()?;
+        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let purpose = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") { "chat_image" } else { "chat_file" };
+        let file_id = self.upload_file(purpose, file, json!({})).await?;
+        self.req(Method::POST, "/rest/v1/messages", &[], Some(json!({"conversation_id": clean_uuid(conversation)?, "sender_id": uid, "body": text, "file_id": file_id})), None).await?;
+        Ok(())
+    }
+    /// Bytes of a message's attachment (members only).
+    pub async fn message_file(&mut self, message_id: &str) -> Result<Vec<u8>> {
+        self.download_bytes(json!({"message_id": clean_uuid(message_id)?})).await
+    }
+    /// Saves a message's attachment into `dir`.
+    pub async fn save_message_file(&mut self, message_id: &str, dir: &Path) -> Result<std::path::PathBuf> {
+        self.download_to(json!({"message_id": clean_uuid(message_id)?}), dir).await
+    }
+    /// Your own message: change its text (marked as edited).
+    pub async fn edit_message(&mut self, id: &str, text: &str) -> Result<()> {
+        self.rpc("edit_message", json!({"mid": clean_uuid(id)?, "new_body": text})).await?;
+        Ok(())
+    }
+    /// Your own message: delete it for everyone.
+    pub async fn delete_message(&mut self, id: &str) -> Result<()> {
+        let uid = self.uid()?;
+        let v = self.req(Method::DELETE, "/rest/v1/messages", &[("id", format!("eq.{}", clean_uuid(id)?)), ("sender_id", format!("eq.{uid}"))], None, Some("return=representation")).await?;
+        if v.as_array().map_or(true, |a| a.is_empty()) { bail!("you can only delete your own messages"); }
+        Ok(())
+    }
+    /// Someone else's message: hide it for yourself only.
+    pub async fn hide_message(&mut self, id: &str) -> Result<()> {
+        self.rpc("hide_message", json!({"mid": clean_uuid(id)?})).await?;
+        Ok(())
+    }
+    /// Leave a group chat.
+    pub async fn leave_group(&mut self, conversation: &str) -> Result<()> {
+        let uid = self.uid()?;
+        self.req(Method::DELETE, "/rest/v1/conversation_members", &[("conversation_id", format!("eq.{}", clean_uuid(conversation)?)), ("user_id", format!("eq.{uid}"))], None, None).await?;
+        Ok(())
+    }
+    /// Delete a group chat you created (for everyone).
+    pub async fn delete_group(&mut self, conversation: &str) -> Result<()> {
+        self.rpc("delete_group", json!({"cid": clean_uuid(conversation)?})).await?;
         Ok(())
     }
     pub async fn create_group(&mut self, name: &str, members: &[String]) -> Result<String> {
@@ -378,11 +449,23 @@ impl Community {
 
     // ---------- library ----------
 
-    pub async fn library_search(&mut self, query: &str, official: Option<bool>) -> Result<Value> {
+    /// `official`: staff-published only; `default`: Default (true) or Community (false) entries.
+    pub async fn library_search(&mut self, query: &str, official: Option<bool>, default: Option<bool>) -> Result<Value> {
         let mut q = vec![("select", "*".to_string()), ("order", "downloads.desc".into()), ("limit", "40".into())];
         if !query.is_empty() { q.push(("name", format!("ilike.*{}*", query.replace(['*', '%', ',', '(', ')'], "")))); }
         if let Some(o) = official { q.push(("official", format!("eq.{o}"))); }
-        self.req(Method::GET, "/rest/v1/library_view", &q, None, None).await
+        let base = q.clone();
+        if let Some(d) = default { q.push(("is_default", format!("eq.{d}"))); }
+        match self.req(Method::GET, "/rest/v1/library_view", &q, None, None).await {
+            // Server without migration 7 (no is_default column yet): Default = staff-published
+            // entries, Community = everything else, so the Library keeps working.
+            Err(e) if default.is_some() && format!("{e:#}").contains("is_default") => {
+                let mut q = base;
+                if official.is_none() { q.push(("official", format!("eq.{}", default.unwrap()))); }
+                self.req(Method::GET, "/rest/v1/library_view", &q, None, None).await
+            }
+            r => r,
+        }
     }
     pub async fn library_get(&mut self, id: &str) -> Result<Value> {
         let v = self.req(Method::GET, "/rest/v1/library_view", &[("select", "*".into()), ("id", format!("eq.{}", clean_uuid(id)?))], None, None).await?;
@@ -395,6 +478,16 @@ impl Community {
             "loader": loader, "loader_version": loader_version, "mods": mods,
         })), Some("return=representation")).await.context("could not publish (only creators and staff can publish)")?;
         Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
+    }
+    /// Newer version of an installed Library entry, if the creator published an update.
+    pub async fn library_latest(&mut self, id: &str) -> Result<Option<Value>> {
+        let v = self.rpc("library_latest", json!({"lib": clean_uuid(id)?})).await?;
+        Ok(if v.is_object() { Some(v) } else { None })
+    }
+    /// Marks `new_id` as the new version of `old_id` (both mine).
+    pub async fn library_replace(&mut self, old_id: &str, new_id: &str) -> Result<()> {
+        self.rpc("library_replace", json!({"old_id": clean_uuid(old_id)?, "new_id": clean_uuid(new_id)?})).await?;
+        Ok(())
     }
     /// Download counts are incremented server-side by the file-url function; kept for older callers.
     pub async fn library_bump(&mut self, _id: &str) -> Result<()> { Ok(()) }
@@ -461,6 +554,7 @@ impl Community {
         match target_type {
             "upload" => self.rpc("admin_remove_upload", json!({"upload": clean_uuid(id)?, "why": why})).await?,
             "library" => self.rpc("admin_remove_library", json!({"lib": clean_uuid(id)?, "why": why})).await?,
+            "message" => self.rpc("admin_remove_message", json!({"mid": clean_uuid(id)?, "why": why})).await?,
             _ => bail!("this report type has no removable content"),
         };
         Ok(())
@@ -602,7 +696,7 @@ impl Community {
     /// Patch your own profile. Allowed keys: display_name, about, custom_status, friends_only_messages, friend_requests.
     pub async fn update_me(&mut self, patch: Value) -> Result<()> {
         let uid = self.uid()?;
-        let allowed = ["display_name", "about", "custom_status", "friends_only_messages", "friend_requests", "avatar_id", "banner_id"];
+        let allowed = ["display_name", "about", "custom_status", "friends_only_messages", "friend_requests", "avatar_id", "banner_id", "share_server"];
         let mut m = serde_json::Map::new();
         for (k, v) in patch.as_object().context("patch must be an object")? {
             if !allowed.contains(&k.as_str()) { bail!("cannot change {k}"); }
@@ -680,14 +774,24 @@ impl Community {
 
     #[allow(clippy::too_many_arguments)]
     pub async fn library_create_full(&mut self, name: &str, description: &str, mc_version: &str, loader: Option<&str>, loader_version: Option<&str>,
-                                     mods: Vec<Value>, part_ids: Vec<String>, banner_id: Option<String>, banner_color: Option<String>) -> Result<String> {
+                                     mods: Vec<Value>, part_ids: Vec<String>, banner_id: Option<String>, banner_color: Option<String>,
+                                     is_default: bool) -> Result<String> {
         let uid = self.uid()?;
-        let v = self.req(Method::POST, "/rest/v1/library_instances", &[], Some(json!({
+        let mut body = json!({
             "creator_id": uid, "name": name, "description": description, "mc_version": mc_version,
             "loader": loader, "loader_version": loader_version, "mods": mods, "part_ids": part_ids,
             "banner_id": banner_id, "banner_color": banner_color,
-        })), Some("return=representation")).await.context("could not publish (are you an approved creator?)")?;
+        });
+        // only sent when set, so publishing still works against a server without migration 7
+        if is_default { body["is_default"] = json!(true); }
+        let v = self.req(Method::POST, "/rest/v1/library_instances", &[], Some(body), Some("return=representation")).await
+            .context(if is_default { "could not publish to Default (admins only)" } else { "could not publish (are you an approved creator?)" })?;
         Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
+    }
+    /// Admins and the owner: move a Library entry in or out of Default (logged).
+    pub async fn admin_set_library_default(&mut self, id: &str, value: bool) -> Result<()> {
+        self.rpc("admin_set_library_default", json!({"lib": clean_uuid(id)?, "val": value})).await?;
+        Ok(())
     }
 
     pub async fn my_standing_can_apply(&mut self) -> Result<bool> {
@@ -698,6 +802,26 @@ impl Community {
     // =================================================================== administration (re-checked server-side)
 
     pub async fn admin_dashboard(&mut self) -> Result<Value> { self.rpc("admin_dashboard", json!({})).await }
+
+    // =================================================================== version banners
+
+    /// Public list of version banners (works signed out).
+    pub async fn version_banners(&mut self) -> Result<Value> {
+        self.req(Method::GET, "/rest/v1/version_banners", &[("select", "version,title,file_id".into()), ("order", "version.desc".into())], None, None).await
+    }
+    /// Admins and the owner: add or change an entry; `image` is uploaded to B2 first.
+    pub async fn admin_set_version_banner(&mut self, version: &str, title: &str, image: Option<&Path>) -> Result<()> {
+        crate::banners::valid_version(version)?;
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 60 { bail!("the update name must be 1–60 characters"); }
+        let file = match image { Some(p) => Some(self.upload_file("banner", p, json!({})).await?), None => None };
+        self.rpc("admin_set_version_banner", json!({"ver": version, "name": title, "file": file})).await?;
+        Ok(())
+    }
+    pub async fn admin_delete_version_banner(&mut self, version: &str) -> Result<()> {
+        self.rpc("admin_delete_version_banner", json!({"ver": version})).await?;
+        Ok(())
+    }
     pub async fn admin_people_suggest(&mut self, q: &str) -> Result<Value> { self.rpc("admin_people_suggest", json!({"q": q})).await }
     pub async fn admin_person(&mut self, id: &str) -> Result<Value> { self.rpc("admin_person", json!({"target": clean_uuid(id)?})).await }
     pub async fn admin_kick(&mut self, id: &str, why: &str) -> Result<()> {

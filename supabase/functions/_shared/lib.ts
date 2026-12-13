@@ -16,7 +16,7 @@ export const DOWNLOAD_URL_TTL = 300;
 export interface Rule {
   exts: string[];
   max: number;
-  kind: "zip" | "image";
+  kind: "zip" | "image" | "any";
   check?: (names: string[]) => string | null; // extra content check for archives
 }
 const has = (names: string[], re: RegExp) => names.some((n) => re.test(n));
@@ -73,6 +73,12 @@ export const RULES: Record<string, Rule> = {
   banner: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
   avatar: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: 2 * MB, kind: "image" },
   screenshot: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: IMG_MAX, kind: "image" },
+  // Chat attachments (every STClient account): pictures and ordinary files, never programs.
+  chat_image: { exts: [".png", ".jpg", ".jpeg", ".webp"], max: MAX_BYTES, kind: "image" },
+  chat_file: {
+    exts: [".zip", ".jar", ".mrpack", ".txt", ".log", ".json", ".toml", ".cfg", ".properties", ".pdf", ".gif", ".mp4", ".webm", ".mp3", ".ogg", ".wav", ".nbt", ".schem", ".schematic", ".litematic", ".mcworld", ".md", ".csv", ".png", ".jpg", ".jpeg", ".webp"],
+    max: MAX_BYTES, kind: "any",
+  },
 };
 
 // ---------------------------------------------------------------- http helpers
@@ -191,7 +197,14 @@ export async function sha256Hex(buf: Uint8Array): Promise<string> {
   return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function looksLike(kind: "zip" | "image", b: Uint8Array): boolean {
+export function looksLike(kind: "zip" | "image" | "any", b: Uint8Array): boolean {
+  if (kind === "any") {
+    // no Windows/Linux/macOS programs disguised as something else
+    const mz = b[0] === 0x4d && b[1] === 0x5a;
+    const elf = b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46;
+    const macho = (b[0] === 0xcf || b[0] === 0xce) && b[1] === 0xfa && b[2] === 0xed && b[3] === 0xfe;
+    return b.length > 0 && !mz && !elf && !macho;
+  }
   if (kind === "zip") return b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
   const png = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
   const jpg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;

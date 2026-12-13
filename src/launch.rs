@@ -1,7 +1,7 @@
 use crate::{auth, install, instance::Instance, java, manifest::*, paths::Paths};
 use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
-use std::{collections::HashMap, path::Path, process::Command};
+use std::{collections::HashMap, path::{Path, PathBuf}, process::{Command, Stdio}};
 
 pub struct Account {
     pub username: String,
@@ -106,8 +106,90 @@ pub fn build_command(paths: &Paths, inst: &Instance, meta: &VersionMeta, acct: &
     Ok(cmd)
 }
 
+/// Minecraft 1.20+ lists the Quick Play arguments in its version file.
+pub fn supports_quick_play(meta: &VersionMeta) -> bool {
+    let Some(a) = &meta.arguments else { return false };
+    a.game.iter().any(|x| match x {
+        Arg::Plain(s) => s.contains("quickPlay"),
+        Arg::Conditional { value, .. } => match value {
+            OneOrMany::One(s) => s.contains("quickPlay"),
+            OneOrMany::Many(v) => v.iter().any(|s| s.contains("quickPlay")),
+        },
+    })
+}
+
+/// Where to go right after the game starts (Minecraft 1.20+ "Quick Play").
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuickPlay {
+    Server(String), // host[:port]
+    World(String),  // folder name under saves/
+}
+
+/// Shared, live game output (stdout + stderr), capped.
+#[derive(Default)]
+pub struct GameOutput {
+    pub lines: Vec<String>,
+    pub dropped: usize,
+    /// Server the game is connected to right now (None in menus/singleplayer, as far as the log tells).
+    pub server: Option<String>,
+}
+impl GameOutput {
+    pub const CAP: usize = 20_000;
+    pub fn push(&mut self, line: String) {
+        if self.lines.len() >= Self::CAP {
+            self.lines.drain(..1000);
+            self.dropped += 1000;
+        }
+        if let Some(addr) = crate::recent::parse_connect(&line) { self.server = Some(addr); }
+        else if line.contains("Starting integrated minecraft server") || line.contains("Stopping!") { self.server = None; }
+        self.lines.push(line);
+    }
+}
+pub type SharedOutput = std::sync::Arc<std::sync::Mutex<GameOutput>>;
+
+#[derive(Default, Clone)]
+pub struct LaunchOpts {
+    /// Setting this stops the game (or skips launching it if it has not started yet).
+    pub kill: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Receives the game's output line by line.
+    pub output: Option<SharedOutput>,
+    pub quick_play: Option<QuickPlay>,
+}
+
+/// What happened when the game exited.
+pub struct GameExit {
+    pub status: std::process::ExitStatus,
+    pub killed: bool,
+    pub secs: u64,
+    /// Newest crash report written during this run, if any.
+    pub crash_report: Option<PathBuf>,
+}
+
 /// Prepares (installing anything missing) and runs an instance. Blocks until the game exits.
 pub async fn run_instance(paths: &Paths, http: &reqwest::Client, name: &str, offline: bool, username: &str) -> Result<std::process::ExitStatus> {
+    Ok(run_instance_with(paths, http, name, offline, username, LaunchOpts::default()).await?.status)
+}
+
+/// Like [`run_instance`]; setting `kill` stops the game (or skips launching it if it has not started yet).
+pub async fn run_instance_killable(paths: &Paths, http: &reqwest::Client, name: &str, offline: bool, username: &str,
+                                   kill: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<std::process::ExitStatus> {
+    Ok(run_instance_with(paths, http, name, offline, username, LaunchOpts { kill, ..Default::default() }).await?.status)
+}
+
+/// Java for a version: the instance's own setting, then the user's per-version choice, then any
+/// installed Java, and finally a built-in one that STClient downloads.
+pub async fn java_for(paths: &Paths, http: &reqwest::Client, inst: &Instance, required: u32) -> Result<PathBuf> {
+    if let Some(p) = &inst.java_path { return Ok(p.clone()); }
+    let settings = java::Settings::load(paths);
+    if let Some(p) = settings.path_for(required) { return Ok(p); }
+    let all = java::detect(paths);
+    if let Some(j) = java::pick(&all, required) { return Ok(j.path.clone()); }
+    eprintln!("Java {required} not found; downloading a built-in Java {required}");
+    java::download_runtime(paths, http, required, None).await
+}
+
+pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str, offline: bool, username: &str, opts: LaunchOpts) -> Result<GameExit> {
+    use std::sync::atomic::Ordering;
     let inst = Instance::load(paths, name)?;
     let id = inst.loader.as_ref().map_or_else(|| inst.mc_version.clone(), |l| l.version_id.clone());
     let installed = paths.version_dir(&id).join(format!("{id}.json")).exists();
@@ -119,15 +201,7 @@ pub async fn run_instance(paths: &Paths, http: &reqwest::Client, name: &str, off
         install::install_version(paths, http, &id, false).await?
     };
     let required = meta.java_version.as_ref().map_or(8, |j| j.major_version);
-    let java = match &inst.java_path {
-        Some(p) => p.clone(),
-        None => {
-            let all = java::detect(paths);
-            java::pick(&all, required)
-                .map(|j| j.path.clone())
-                .with_context(|| format!("Java {required} not found; install it or set java_path in instance.json"))?
-        }
-    };
+    let java = java_for(paths, http, &inst, required).await?;
     let acct = if offline {
         Account::offline(username)
     } else {
@@ -151,8 +225,81 @@ pub async fn run_instance(paths: &Paths, http: &reqwest::Client, name: &str, off
         if let Err(e) = crate::skin::prepare_local_pack(paths, &inst, &acct.username) { eprintln!("local skin: {e:#}"); }
     }
     let mut cmd = build_command(paths, &inst, &meta, &acct, &java)?;
+    // global JVM arguments from Settings -> Java (instance arguments are already in the command)
+    let settings = java::Settings::load(paths);
+    if !settings.jvm_args.trim().is_empty() && inst.jvm_args.is_empty() {
+        // must come before the main class, so rebuild with them in front
+        let mut c = Command::new(&java);
+        c.current_dir(inst.game_dir(paths));
+        c.args(settings.jvm_args.split_whitespace());
+        c.args(cmd.get_args());
+        cmd = c;
+    }
+    match &opts.quick_play {
+        Some(QuickPlay::Server(addr)) if supports_quick_play(&meta) => { cmd.arg("--quickPlayMultiplayer").arg(addr); }
+        Some(QuickPlay::Server(addr)) => {
+            // before 1.20: the old --server/--port arguments
+            let (host, port) = addr.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).unwrap_or((addr.as_str(), "25565"));
+            cmd.arg("--server").arg(host).arg("--port").arg(port);
+        }
+        Some(QuickPlay::World(w)) if supports_quick_play(&meta) => { cmd.arg("--quickPlaySingleplayer").arg(w); }
+        Some(QuickPlay::World(_)) => eprintln!("this Minecraft version cannot open a world directly; starting at the title screen"),
+        None => {}
+    }
+    if opts.kill.load(Ordering::SeqCst) { anyhow::bail!("stopped before the game started"); }
     let started = std::time::Instant::now();
-    let status = tokio::task::spawn_blocking(move || cmd.status()).await??;
-    let _ = Instance::add_playtime(paths, &inst.name, started.elapsed().as_secs());
-    Ok(status)
+    let started_at = std::time::SystemTime::now();
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("could not start Java")?;
+    // Keep this run's output (for crash screens / the Logs tab) and also write it to disk.
+    let out: SharedOutput = opts.output.clone().unwrap_or_default();
+    let log_path = Instance::dir(paths, &inst.name).join("last-launch.log");
+    let log_file = std::sync::Arc::new(std::sync::Mutex::new(std::fs::File::create(&log_path).ok()));
+    let mut readers = vec![];
+    let tracker = std::sync::Arc::new(std::sync::Mutex::new(crate::recent::Tracker::default()));
+    for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+        let out = out.clone();
+        let file = log_file.clone();
+        let tracker = tracker.clone();
+        readers.push(std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let mut r = std::io::BufReader::new(pipe);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match r.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+                        if let Ok(mut f) = file.lock() { if let Some(f) = f.as_mut() { let _ = writeln!(f, "{line}"); } }
+                        if let Ok(mut t) = tracker.lock() { t.observe(&line); }
+                        if let Ok(mut o) = out.lock() { o.push(line); }
+                    }
+                }
+            }
+        }));
+    }
+    let mut killed = false;
+    let status = loop {
+        if let Some(st) = child.try_wait()? { break st; }
+        if opts.kill.load(Ordering::SeqCst) {
+            killed = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    };
+    for r in readers { let _ = r.join(); }
+    let secs = started.elapsed().as_secs();
+    let _ = Instance::add_playtime(paths, &inst.name, secs);
+    let seen = tracker.lock().map(|t| t.servers.clone()).unwrap_or_default();
+    let _ = crate::recent::record_run(paths, &inst, &seen, started_at);
+    let crash_report = std::fs::read_dir(inst.game_dir(paths).join("crash-reports")).ok().and_then(|rd| {
+        rd.flatten()
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .filter(|(t, _)| *t >= started_at)
+            .max_by_key(|(t, _)| *t)
+            .map(|(_, p)| p)
+    });
+    Ok(GameExit { status, killed, secs, crash_report })
 }

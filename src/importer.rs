@@ -270,7 +270,8 @@ fn launcher_name(root: &Path) -> (String, bool) {
         ("prismlauncher", "Prism Launcher"), ("polymc", "PolyMC"), ("multimc", "MultiMC"), ("fastclient", "FastClient"),
         ("sklauncher", "SKLauncher"), ("atlauncher", "ATLauncher"), ("gdlauncher", "GDLauncher"), ("curseforge", "CurseForge"),
         ("modrinthapp", "Modrinth App"), ("com.modrinth.theseus", "Modrinth App"), ("tlauncher", "TLauncher"),
-        ("lunarclient", "Lunar Client"), ("feather", "Feather Client"),
+        ("lunarclient", "Lunar Client"), ("feather", "Feather Client"), ("oneclient", "OneClient"), ("pollymc", "PollyMC"),
+        ("hmcl", "HMCL"), ("xmcl", "X Minecraft Launcher"), ("technic", "Technic Launcher"), ("labymod", "LabyMod"), ("badlion", "Badlion Client"),
     ];
     if let Some((_, label)) = known.iter().find(|(k, _)| l.contains(k)) { return (label.to_string(), true); }
     if n == ".minecraft" && root.join("launcher_profiles.json").exists() { return ("Minecraft Launcher".into(), true); }
@@ -535,8 +536,8 @@ mod tests {
         let scan_root = base.join("home");
         let g = group(out.into_iter().map(|(d, c)| (scan_root.clone(), d, c)).collect());
         let one = g.iter().find(|d| d.root.ends_with(".oneclient")).expect("oneclient grouped");
-        assert!(!one.known);
-        assert_eq!(one.launcher, "Oneclient");
+        assert!(one.known);
+        assert_eq!(one.launcher, "OneClient");
         assert_eq!(one.instances[0].mc_version.as_deref(), Some("26.2"));
         assert_eq!(one.instances[0].loader.as_deref(), Some("fabric"));
         let prism = g.iter().find(|d| d.launcher == "Prism Launcher").expect("prism");

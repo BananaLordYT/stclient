@@ -21,7 +21,7 @@ Deno.serve(async (req) => {
     if (who.banned) return fail(403, "your account is banned from uploading");
     // Profile pictures/banners: every STClient account. Banners for a Library entry, instance parts and
     // other community files: approved creators and staff only (suspended creators have is_creator = false).
-    const personal = purpose === "avatar" || (purpose === "banner" && body.for_profile === true);
+    const personal = purpose === "avatar" || purpose === "chat_image" || purpose === "chat_file" || (purpose === "banner" && body.for_profile === true);
     if (!personal && !who.isCreator && !who.staff) {
       return fail(403, "only approved creators can publish; apply for creator permissions in Library");
     }

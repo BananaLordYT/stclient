@@ -6,6 +6,7 @@
 //   POST { library_id }                         -> legacy overrides ZIP of a Library entry
 //   POST { library_id | upload_id, thumbnail: true } / { library_id, banner: true }
 //   POST { profile_id, image: "avatar" | "banner" }
+//   POST { version_banner: "1.21" }               -> the admin-chosen banner of a Minecraft version
 //   -> { url, filename, size, sha256, expires_in, parts? }
 import { admin, DOWNLOAD_URL_TTL, fail, getUser, json, permsOf, preflight, readJson, storagePresign } from "../_shared/lib.ts";
 
@@ -29,6 +30,16 @@ Deno.serve(async (req) => {
     const body = await readJson(req);
     if (!body) return fail(400, "bad request");
 
+    // ---- version banners: public (shown on instance cards, also for offline accounts)
+    if (body.version_banner) {
+      const ver = String(body.version_banner);
+      if (!/^[0-9]+(\.[0-9]+){1,2}$/.test(ver)) return fail(400, "bad version");
+      const { data: v } = await admin.from("version_banners").select("file_id").eq("version", ver).maybeSingle();
+      if (!v?.file_id) return fail(404, "no banner for this version");
+      const r = await signed(v.file_id as string);
+      return r instanceof Response ? r : json(r);
+    }
+
     // ---- profile images: public for every profile
     if (body.profile_id) {
       const pid = String(body.profile_id);
@@ -38,6 +49,22 @@ Deno.serve(async (req) => {
       const fid = (p as Record<string, string | null> | null)?.[col];
       if (!fid) return fail(404, "no image");
       const r = await signed(fid);
+      return r instanceof Response ? r : json(r);
+    }
+
+    // ---- chat attachments: members of the conversation only
+    if (body.message_id) {
+      const mid = String(body.message_id);
+      if (!UUID.test(mid)) return fail(400, "bad message_id");
+      const user = await getUser(req);
+      if (!user) return fail(401, "sign in to see attachments");
+      const { data: m } = await admin.from("messages").select("conversation_id, file_id").eq("id", mid).maybeSingle();
+      if (!m?.file_id) return fail(404, "no attachment");
+      const { data: mem } = await admin.from("conversation_members").select("user_id").eq("conversation_id", m.conversation_id).eq("user_id", user.id).maybeSingle();
+      if (!mem) return fail(404, "no attachment");
+      const { data: hidden } = await admin.from("message_hidden").select("message_id").eq("message_id", mid).eq("user_id", user.id).maybeSingle();
+      if (hidden) return fail(404, "no attachment");
+      const r = await signed(m.file_id as string);
       return r instanceof Response ? r : json(r);
     }
 

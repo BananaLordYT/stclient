@@ -95,12 +95,16 @@ impl Instance {
     pub fn create(paths: &Paths, name: &str, mc_version: &str, ram_mb: u32) -> Result<Self> {
         validate(name)?;
         if Self::dir(paths, name).exists() { bail!("instance '{name}' already exists"); }
+        // defaults from Settings -> Java
+        let js = crate::java::Settings::load(paths);
+        let ram_mb = if js.default_max_ram_mb >= 512 { js.default_max_ram_mb } else { ram_mb };
+        let min_default = if js.default_min_ram_mb >= 256 { js.default_min_ram_mb.min(ram_mb) } else { 512.min(ram_mb) };
         let i = Self {
             name: name.into(),
             mc_version: mc_version.into(),
             loader: None,
             java_path: None,
-            min_ram_mb: 512.min(ram_mb),
+            min_ram_mb: min_default,
             max_ram_mb: ram_mb,
             jvm_args: vec![],
             installed: vec![],
@@ -228,6 +232,7 @@ impl Instance {
         let mut out = vec![];
         let Ok(rd) = std::fs::read_dir(paths.instances()) else { return Ok(out) };
         for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') { continue; } // staging folders
             if let Ok(b) = std::fs::read(e.path().join("instance.json")) {
                 if let Ok(i) = serde_json::from_slice::<Self>(&b) { out.push(i); }
             }

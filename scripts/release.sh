@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Builds a STClient release for Linux and Windows and prepares everything the in-app updater needs.
+#
+#   scripts/release.sh                 # build + test + sign; nothing is uploaded
+#   scripts/release.sh "What changed"  # same, with release notes shown in the launcher
+#   PUBLISH=1 scripts/release.sh "…"   # also creates the GitHub release (needs the gh CLI, logged in)
+#
+# Result:
+#   versions/STClient Linux vX.Y.Z, versions/STClient Linux vX.Y.Z.deb,
+#   versions/STClient Windows vX.Y.Z.exe                                    (local copies)
+#   dist/vX.Y.Z/  STClient-Linux-vX.Y.Z, STClient-Windows-vX.Y.Z.exe,
+#                 stclient-manifest.json, stclient-manifest.json.sig       (upload these 4 to GitHub)
+#
+# The GitHub release MUST be tagged vX.Y.Z and contain all 4 files, or launchers will not update.
+# File names in dist/ have no spaces because GitHub renames spaces in uploaded files.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+NOTES="${1:-}"
+REPO="${STCLIENT_REPO:-BananaLordYT/stclient}"
+KEY="${STCLIENT_RELEASE_KEY:-$HOME/.config/stclient/release-signing.key}"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+WIN_TARGET=x86_64-pc-windows-gnu
+DIST="dist/v$VERSION"
+
+[ -f "$KEY" ] || { echo "signing key not found: $KEY"; exit 2; }
+echo "== STClient v$VERSION"
+
+echo "== tests"
+cargo test --lib --quiet
+cargo test --features gui --bin stclient-gui --quiet
+
+echo "== Linux build"
+cargo build --release --features gui --bins
+echo "== Windows build (this one is slow)"
+cargo build --release --features gui --bin stclient-gui --target "$WIN_TARGET"
+
+mkdir -p versions "$DIST"
+cp target/release/stclient-gui "versions/STClient Linux v$VERSION"
+cp "target/$WIN_TARGET/release/stclient-gui.exe" "versions/STClient Windows v$VERSION.exe"
+cp target/release/stclient-gui "$DIST/STClient-Linux-v$VERSION"
+cp "target/$WIN_TARGET/release/stclient-gui.exe" "$DIST/STClient-Windows-v$VERSION.exe"
+
+echo "== .deb package"
+DEB_ROOT="$(mktemp -d)"
+chmod 755 "$DEB_ROOT"
+install -Dm755 target/release/stclient-gui "$DEB_ROOT/usr/bin/stclient"
+install -Dm644 assets/icon-256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/stclient.png"
+install -Dm644 assets/icon-64.png "$DEB_ROOT/usr/share/icons/hicolor/64x64/apps/stclient.png"
+mkdir -p "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/DEBIAN"
+cat > "$DEB_ROOT/usr/share/applications/stclient.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=STClient
+GenericName=Minecraft Launcher
+Comment=Minecraft launcher with mods, a community Library and friends
+Exec=stclient
+Icon=stclient
+Terminal=false
+Categories=Game;
+Keywords=minecraft;launcher;mods;
+StartupWMClass=stclient
+DESKTOP
+cat > "$DEB_ROOT/DEBIAN/control" <<CONTROL
+Package: stclient
+Version: $VERSION
+Section: games
+Priority: optional
+Architecture: amd64
+Depends: libc6 (>= 2.31), libgl1, libxkbcommon0
+Recommends: xdg-utils, xdg-desktop-portal
+Installed-Size: $(du -sk "$DEB_ROOT/usr" | cut -f1)
+Maintainer: STClient <https://stclient.run.place>
+Homepage: https://stclient.run.place
+Description: STClient Minecraft launcher
+ Free Minecraft: Java Edition launcher for Linux: instances, Modrinth and
+ CurseForge mods, a community Library, friends and chat.
+CONTROL
+chmod 755 "$DEB_ROOT/usr/share/applications"
+chmod 644 "$DEB_ROOT/usr/share/applications/stclient.desktop"
+fakeroot dpkg-deb --build --root-owner-group "$DEB_ROOT" "$DIST/STClient-Linux-v$VERSION.deb" >/dev/null
+rm -rf "$DEB_ROOT"
+cp "$DIST/STClient-Linux-v$VERSION.deb" "versions/STClient Linux v$VERSION.deb"
+
+echo "== signing the update manifest"
+./target/release/stclient release prepare --key "$KEY" --repo "$REPO" --version "$VERSION" --notes "$NOTES" --out "$DIST" \
+  "linux:x86_64:$DIST/STClient-Linux-v$VERSION" \
+  "windows:x86_64:$DIST/STClient-Windows-v$VERSION.exe"
+
+if [ "${PUBLISH:-0}" = "1" ]; then
+  command -v gh >/dev/null || { echo "PUBLISH=1 needs the GitHub CLI (gh), logged in with: gh auth login"; exit 2; }
+  gh release create "v$VERSION" -R "$REPO" --title "STClient v$VERSION" --notes "${NOTES:-STClient v$VERSION}" \
+    "$DIST/STClient-Linux-v$VERSION" "$DIST/STClient-Linux-v$VERSION.deb" "$DIST/STClient-Windows-v$VERSION.exe" \
+    "$DIST/stclient-manifest.json" "$DIST/stclient-manifest.json.sig"
+  echo "== published https://github.com/$REPO/releases/tag/v$VERSION"
+else
+  echo "== ready: upload the 5 files in $DIST to a GitHub release tagged v$VERSION"
+  echo "   https://github.com/$REPO/releases/new?tag=v$VERSION"
+fi

@@ -1,0 +1,136 @@
+# STClient 0.5.0 — completion report
+
+This is the state of the work, what was checked and how, and what still has to be done
+outside the code (deploying the backend, publishing a release).
+
+## What is built
+
+### Launcher core (Rust library, used by the GUI and the CLI)
+- **Accounts**: Microsoft accounts (unchanged), new **local accounts** for offline play, and an offline
+  fallback that launches with the cached Microsoft identity when there is no internet.
+- **Importer** (`src/importer.rs`): scans `%APPDATA%` on Windows and the home folder on Linux (hidden and
+  visible folders, depth-limited, never the whole disk). Reads Prism/MultiMC/PolyMC, the official launcher,
+  FastClient, CurseForge, ATLauncher, GDLauncher and OneClient metadata, and recognises unknown launchers
+  by folder structure ("Detected Minecraft Launchers"). Copies mods, resource packs, shaders, configs,
+  worlds, screenshots and the rest; never modifies the source; explains problems per instance.
+- **Instances**: rename, duplicate, delete, export as ZIP, import ZIP, custom banner (PNG/JPEG, checked),
+  icon choice, import origin and Library origin.
+- **Safe archives** (`src/archive.rs`): extraction with path-traversal, symlink and size checks; ZIP writing
+  via a temporary file.
+- **Updater** (`src/updater.rs`): GitHub Releases, semver comparison, OS/architecture selection, an
+  Ed25519-signed manifest plus SHA-256 per file, resumable downloads, staged install ("Restart now" or on
+  next start), and automatic rollback after three failed starts. The working install is only replaced after
+  verification.
+- **Community API**: username + password STClient accounts (no email), device checks, Backblaze B2 uploads
+  through signed URLs, complete Library instances split into ≤50 MB parts, profiles, social counts,
+  notifications, and all administration calls.
+- **Progress registry** shared by downloads, installs, imports, exports and uploads.
+
+### Desktop GUI (`src/bin/gui/`, rewritten into modules)
+- Custom title bar (no OS decorations) with pixel-art minimise/maximise/close, drag to move, double-click to
+  maximise, resize from every edge and corner.
+- Navigation on the Left (default), Right, Top or Bottom, saved. With Top navigation, each section's tabs
+  move to the bottom of the content area.
+- Themes System (default) / Light / Dark, primary and secondary colours with presets, fonts Default /
+  Minecraftia (if installed or imported) / any uploaded TTF/OTF, block-letter "STCLIENT" title, compact
+  mode, background image with panel opacity (kept from 0.2), animations that can be switched off.
+- First-run wizard: STClient log in / register (Forgot password → Discord), Microsoft or local Minecraft
+  account, first instance (recommended Library instance, create, Library, import), done. It is not shown
+  again unless re-run from Settings → Advanced; existing 0.2 installs skip it.
+- Home: banner hero with PLAY, instance picker, recent instances, account card with the skin face,
+  update-ready card (Restart now / Later), owner announcement, running tasks.
+- Instances: cards with custom or generated banners (42 pixel-art icons, banners generated from the
+  version and loader), left-click / three-dot / right-click menu (play, details, select, rename, duplicate,
+  export ZIP, change banner, change icon, open folder, delete with confirmation), details page (overview,
+  mods with enable/disable, resource packs, shaders, worlds and folders, memory/Java/JVM/loader settings),
+  create page, import page.
+- Content (replaces Mods): Mods, Resource Packs, Shaders and Community uploads tabs; Modrinth, CurseForge
+  or both (default both); search, categories, compatibility badges, "only compatible", details panel,
+  install into any instance with dependency and duplicate checks.
+- Library: banner cards, details, one-click full install, report; Create flow (instance, folder or modpack
+  file; image or solid-colour banner; name, description, version, loader; publish). Offline shows
+  "No internet connection."
+- Social (STClient accounts only): friends and requests, direct and group messages, notifications with
+  read state, discussions, public profiles (picture, banner, About me, custom status, online/last seen),
+  profile editing, privacy (who can message me; who can send friend requests). Unread messages and pending
+  requests show as badges on the navigation.
+- Admin (shown to staff only; the server re-checks everything): Dashboard, People (username suggestions,
+  full profile, creations with edit/delete, activity log, ban/unban, kick, device ban, suspend creator with
+  reason, unsuspend, role assignment for the owner — every action asks for confirmation), Reports,
+  Applications (Previously suspended / Permanently suspended badges, reject reason required), Roles and
+  System Settings (owner only), Logs (owner-only deletion).
+
+### Backend (`supabase/`)
+- `migration_5a_platform.sql` + `migration_5b_platform.sql` (additive, one transaction each): Owner role, Moderator = reports only, append-only
+  audit log with summaries, device bans, kicks, creator suspensions (second = permanent), applications with
+  reasons, profile fields, privacy settings, social counts, notifications, Library parts and banners,
+  system settings. Role management (roles table and role assignment) is owner-only, and roles / creator
+  status can only change through the logged admin functions.
+- Edge functions use **Backblaze B2** (bucket `stclient-files`, `s3.eu-central-003.backblazeb2.com`,
+  private, signed URLs, 50 MB per file). New: `account-register`, `device-check`. No secret is in the
+  launcher; it only has the Supabase publishable key.
+
+## How it was checked
+- `cargo build --release --features gui --bins`: GUI and CLI build with no warnings (Linux x86_64).
+- `cargo test --lib`: core unit tests (archive safety, importer parsing, updater semver/signature, device id).
+- `cargo test --features gui --bin stclient-gui`: headless UI tests render every section, tab, dialog and
+  overlay with sample data in all four navigation positions and in light/dark themes; the wizard steps; the
+  upgrade path from a 0.2 `gui.json`; icon/banner generation. (These caught and fixed a toast animation
+  crash.)
+- CLI against real data: `import scan` found Prism Launcher (6 instances), FastClient and OneClient on this
+  machine; importing Prism's "Create" copied 38 MB and left the 7,373 source files unchanged; export to ZIP,
+  re-import from the ZIP and rename worked.
+- GUI run on this machine with a separate data folder: wizard, Home, Instances (menu, icon picker, delete
+  confirmation, details), Content (live Modrinth search with icons; a resource pack installed, recorded and
+  shown as Installed), Library, Settings (light theme, top navigation with bottom tabs, background image,
+  skin preview), a failed STClient login against the live auth server ("wrong username or password"), and
+  the update check.
+
+## Added after the first report
+- **Logo**: the ST logo (`assets/`, made from `~/Pictures/stclient.png`) is the window/taskbar icon and the
+  title-bar logo; `build.rs` embeds `assets/icon.ico` as the .exe icon when building on Windows.
+- **Version banners** (`src/banners.rs`, `supabase/migration_6_version_banners.sql`, `file-url`): admins and the
+  owner manage a banner per Minecraft version in **Admin → Version banners** (upload/change image, rename,
+  remove, add a version; every change is logged). Instances use the entry of their release line (1.21.4 → 1.21,
+  1.21.11 → its own entry, 1.8.9 → 1.8), else the generated landscape. Images are stored in B2 and cached
+  locally, so they also show offline. The migration pre-fills the 12 update names without images; the images
+  must be uploaded through the tab (they were pasted in chat, not provided as files).
+- **Owner lock** (`supabase/migration_7_owner_lock_default_library.sql`, `OWNER_USERNAME` in
+  `src/bin/gui/main.rs`): only the STClient account `BananaLordCool` can be Owner. The database ignores the
+  owner permission on any other account and refuses to give it to anyone else. The old local-account admin
+  preview is removed.
+- **Library**: Default and Community subtabs for everyone; admins also get "Manage defaults" (publish straight
+  into Default, or move entries in/out, logged). Needs migration 7 (`library_instances.is_default`).
+- **Microsoft sign-in**: redirect back to `http://127.0.0.1:<port>` (registered in Azure as `http://127.0.0.1`), `consumers` tenant,
+  Cancel button and the sign-in link while waiting, step-by-step error messages (a 403 from Minecraft means
+  the Azure app id is not approved for the Minecraft API yet).
+- **Kill**: while a game runs, Play turns into a red Kill button (nav, Home, instance page) that asks first.
+- Not verified: migration 6 not run; the Admin tab's upload/save/remove calls were not run against the server.
+
+## Not verified / still to do
+- **The backend changes are not deployed.** migrations 5a/5b have not been run (no database access
+  from here, and it was not syntax-checked against a real Postgres). The new edge functions are not deployed
+  and B2 keys are not set. Until then, registration, profiles, Social counts, Admin, Library publishing and
+  file downloads will fail against the live project, and the launcher shows a background error for
+  `system_settings`.
+- **Social and Admin were not used against a real account**: only the headless rendering tests cover them.
+- **Windows** was not built or run (the code paths for `%APPDATA%`, MachineGuid and the self-update rename
+  are written for it but untested).
+- **No GitHub release exists** for `BananaLordYT/stclient`, so a real update was never installed end to end;
+  the update check currently reports "no release has been published".
+- **Minecraft launching** was not re-tested in this round (the launch code is unchanged from 0.2 apart from
+  the offline fallback).
+- **Microsoft sign-in** needs a client ID in `config.json` (`ms_client_id`) or `STCLIENT_MS_CLIENT_ID`, as in
+  0.2; there is no built-in default.
+- **Minecraftia** is not bundled (third-party font); users import it once or install it system-wide.
+
+## Deploying
+1. Supabase SQL editor: run `supabase/migration_4_r2_storage.sql`, `migration_5a_platform.sql`, `migration_5b_platform.sql`, `migration_6_version_banners.sql` in that order, then the statement at the end of 5b to make your
+   account the Owner.
+2. Edge Functions → Secrets: `B2_KEY_ID`, `B2_APPLICATION_KEY` (and `CLEANUP_SECRET`); deploy the eight
+   functions listed in `supabase/functions/README.md`.
+3. Releases: the signing key is at `~/.config/stclient/release-signing.key` (keep it private and backed up;
+   its public half is `release-pubkey.txt`, compiled into the launcher). Build both platforms, then run
+   `stclient release prepare --key ~/.config/stclient/release-signing.key --version X.Y.Z linux:x86_64:target/release/stclient-gui windows:x86_64:path/to/stclient-gui.exe`
+   and upload the binaries plus `dist/stclient-manifest.json` and `dist/stclient-manifest.json.sig` to a
+   GitHub release tagged `vX.Y.Z`.

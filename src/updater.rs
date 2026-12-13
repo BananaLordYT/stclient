@@ -107,10 +107,14 @@ pub fn verify_manifest(bytes: &[u8], sig_b64: &str) -> Result<Manifest> {
 /// Checks GitHub for a newer signed release for this OS/architecture.
 pub async fn check(paths: &Paths, http: &reqwest::Client) -> Result<Option<Available>> {
     let repo = repo(paths);
-    let rel: serde_json::Value = http
+    let resp = http
         .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
         .header("Accept", "application/vnd.github+json")
-        .send().await?.error_for_status().context("could not reach GitHub releases")?.json().await?;
+        .send().await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("no release has been published on GitHub ({repo}) yet");
+    }
+    let rel: serde_json::Value = resp.error_for_status().context("could not reach GitHub releases")?.json().await?;
     let tag = rel["tag_name"].as_str().unwrap_or("");
     if !newer(tag, CURRENT) { return Ok(None); }
     let url_of = |n: &str| rel["assets"].as_array().into_iter().flatten()
@@ -177,6 +181,19 @@ pub async fn download(paths: &Paths, http: &reqwest::Client, a: &Available) -> R
 pub fn install_target() -> Result<PathBuf> {
     if let Some(a) = std::env::var_os("APPIMAGE") { return Ok(PathBuf::from(a)); }
     Ok(std::env::current_exe()?.canonicalize()?)
+}
+
+/// True when STClient was installed by a system package (.deb into /usr/bin): it cannot replace
+/// itself, so updates come as a new package instead.
+pub fn system_package() -> bool {
+    let Ok(t) = install_target() else { return false };
+    if std::env::var_os("APPIMAGE").is_some() { return false; }
+    let Some(dir) = t.parent() else { return false };
+    let probe = dir.join(format!(".stclient-write-test-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => { let _ = std::fs::remove_file(&probe); false }
+        Err(_) => true,
+    }
 }
 
 fn backup_of(target: &Path) -> PathBuf {

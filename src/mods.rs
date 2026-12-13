@@ -393,3 +393,101 @@ pub fn list_installed(paths: &Paths, inst: &Instance, kind: Kind) -> Vec<String>
     v.sort();
     v
 }
+
+// ---------------- updates ----------------
+
+/// A newer file for an installed item, for the same Minecraft version and loader (never a newer Minecraft).
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub source: String,
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub old_name: String,
+    pub from: String,
+    pub to: String,
+    filename: String,
+    url: String,
+    sha1: Option<String>,
+}
+
+fn kind_of(s: &str) -> Kind {
+    match s { "resourcepack" => Kind::Resourcepack, "shader" => Kind::Shader, _ => Kind::Mod }
+}
+
+fn installed_file(paths: &Paths, inst: &Instance, m: &InstalledMod) -> Option<std::path::PathBuf> {
+    let dir = inst.game_dir(paths).join(crate::instance::kind_folder(&m.kind));
+    [dir.join(&m.name), dir.join(format!("{}.disabled", m.name))].into_iter().find(|p| p.exists())
+}
+
+/// Checks every installed Modrinth/CurseForge item for a newer compatible version.
+pub async fn check_updates(paths: &Paths, http: &reqwest::Client, cf_key: Option<&str>, inst: &Instance) -> (Vec<Update>, Vec<String>) {
+    let mut out = vec![];
+    let mut warns = vec![];
+    let mc = inst.mc_version.clone();
+    let loader = inst.loader.as_ref().map(|l| l.kind.clone());
+    // Modrinth: one bulk request per kind, keyed by the SHA-1 of the installed file.
+    for kind in Kind::ALL {
+        let mut by_hash: std::collections::HashMap<String, &InstalledMod> = Default::default();
+        for m in inst.installed.iter().filter(|m| m.source == "modrinth" && kind_of(&m.kind) == kind) {
+            if let Some(p) = installed_file(paths, inst, m) {
+                if let Ok(b) = std::fs::read(&p) { by_hash.insert(crate::download::sha1_hex(&b), m); }
+            }
+        }
+        if by_hash.is_empty() { continue; }
+        let loaders: Vec<String> = match kind {
+            Kind::Mod => match loader.as_deref() { Some("quilt") => vec!["quilt".into(), "fabric".into()], Some(l) => vec![l.into()], None => vec![] },
+            Kind::Resourcepack => vec!["minecraft".into()],
+            Kind::Shader => vec!["iris".into(), "optifine".into(), "canvas".into(), "vanilla".into()],
+        };
+        let body = serde_json::json!({ "hashes": by_hash.keys().collect::<Vec<_>>(), "algorithm": "sha1", "loaders": loaders, "game_versions": [mc] });
+        let res: Result<Value> = async {
+            Ok(http.post(format!("{MODRINTH}/version_files/update")).json(&body).send().await?.error_for_status()?.json().await?)
+        }.await;
+        let map = match res { Ok(v) => v, Err(e) => { warns.push(format!("Modrinth: {e:#}")); continue; } };
+        for (hash, m) in by_hash {
+            let Some(ver) = map.get(&hash) else { continue };
+            let files = ver["files"].as_array().cloned().unwrap_or_default();
+            let Some(f) = files.iter().find(|f| f["primary"] == true).or(files.first()) else { continue };
+            if f["hashes"]["sha1"].as_str() == Some(hash.as_str()) { continue; } // already the newest
+            out.push(Update {
+                source: m.source.clone(), id: m.id.clone(), kind: m.kind.clone(),
+                title: if m.title.is_empty() { m.name.clone() } else { m.title.clone() },
+                old_name: m.name.clone(), from: m.version.clone(), to: s(&ver["version_number"]),
+                filename: s(&f["filename"]), url: s(&f["url"]), sha1: f["hashes"]["sha1"].as_str().map(String::from),
+            });
+        }
+    }
+    // CurseForge: newest compatible file per project.
+    if let Some(key) = cf_key {
+        for m in inst.installed.iter().filter(|m| m.source == "curseforge") {
+            match curseforge_file(http, key, &m.id, kind_of(&m.kind), Some(&mc), loader.as_deref()).await {
+                Ok(r) if r.filename != m.name && !r.filename.is_empty() => out.push(Update {
+                    source: m.source.clone(), id: m.id.clone(), kind: m.kind.clone(),
+                    title: if m.title.is_empty() { m.name.clone() } else { m.title.clone() },
+                    old_name: m.name.clone(), from: m.version.clone(), to: r.version, filename: r.filename, url: r.url, sha1: r.sha1,
+                }),
+                Ok(_) => {}
+                Err(e) => warns.push(format!("CurseForge {}: {e:#}", m.title)),
+            }
+        }
+    }
+    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    (out, warns)
+}
+
+/// Downloads the new file and swaps it in (keeping playtime and the enabled/disabled state).
+pub async fn apply_update(paths: &Paths, http: &reqwest::Client, inst_name: &str, u: &Update) -> Result<()> {
+    let inst = Instance::load(paths, inst_name)?;
+    let old = inst.installed.iter().find(|m| m.source == u.source && m.id == u.id && m.kind == u.kind).cloned()
+        .context("that item is no longer installed")?;
+    let dir = inst.game_dir(paths).join(crate::instance::kind_folder(&u.kind));
+    let name = Path::new(&u.filename).file_name().and_then(|n| n.to_str()).context("bad file name from server")?.to_string();
+    download_all(http, vec![Job { url: u.url.clone(), dest: dir.join(&name), sha1: u.sha1.clone(), size: None }], false, &name).await?;
+    if !old.enabled { let _ = std::fs::rename(dir.join(&name), dir.join(format!("{name}.disabled"))); }
+    let mut item = old.clone();
+    item.name = name;
+    item.version = u.to.clone();
+    Instance::record(paths, inst_name, vec![item])?;
+    Ok(())
+}

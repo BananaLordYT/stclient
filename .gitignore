@@ -1,2 +1,6 @@
 /target
 *.swp
+/dist
+/versions
+/supabase/.temp
+/.claude/settings.local.json

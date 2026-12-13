@@ -51,6 +51,8 @@ pub struct PublishMeta {
     pub loader_version: Option<String>,
     pub banner_image: Option<PathBuf>,
     pub banner_color: Option<String>,
+    /// Publish into Default (admins only; the server checks).
+    pub is_default: bool,
 }
 
 /// Turns a modpack archive into a folder of game files + a project list. Returns (folder, url mods).
@@ -128,7 +130,7 @@ pub async fn publish_full(paths: &Paths, c: &mut Community, src: PublishSource, 
             None => None,
         };
         c.library_create_full(meta.name.trim(), meta.description.trim(), meta.mc_version.trim(), meta.loader.as_deref(),
-            meta.loader_version.as_deref(), mods_list.clone(), ids, banner_id, meta.banner_color.clone()).await
+            meta.loader_version.as_deref(), mods_list.clone(), ids, banner_id, meta.banner_color.clone(), meta.is_default).await
     }.await;
     if let Some(d) = cleanup { let _ = std::fs::remove_dir_all(d); }
     res
@@ -175,6 +177,41 @@ pub async fn install(paths: &Paths, http: &reqwest::Client, c: &mut Community, c
     let res = install_into(paths, http, c, cf_key, id, &e, &mut inst).await;
     if res.is_err() { let _ = Instance::delete(paths, new_name); }
     res
+}
+
+/// Updates an installed Library instance to a newer entry. The player's own things (worlds,
+/// options, servers, screenshots, playtime, icon) are kept; everything else comes from the new entry.
+pub async fn update_instance(paths: &Paths, http: &reqwest::Client, c: &mut Community, cf_key: Option<&str>, inst_name: &str, new_id: &str) -> Result<Vec<String>> {
+    let old = Instance::load(paths, inst_name)?;
+    let tmp_name = Instance::unique_name(paths, &format!("{inst_name} update"));
+    let warnings = install(paths, http, c, cf_key, new_id, &tmp_name).await?;
+    let (from, to) = (old.game_dir(paths), Instance::load(paths, &tmp_name)?.game_dir(paths));
+    for keep in ["saves", "screenshots", "options.txt", "servers.dat", "optionsof.txt", "optionsshaders.txt", "journeymap", "schematics"] {
+        let src = from.join(keep);
+        if !src.exists() { continue; }
+        let dst = to.join(keep);
+        if src.is_dir() {
+            let _ = std::fs::remove_dir_all(&dst);
+            crate::instance::copy_dir(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    for f in ["recent.json"] {
+        let s = Instance::dir(paths, inst_name).join(f);
+        if s.exists() { let _ = std::fs::copy(&s, Instance::dir(paths, &tmp_name).join(f)); }
+    }
+    let mut fresh = Instance::load(paths, &tmp_name)?;
+    fresh.playtime_secs = old.playtime_secs;
+    fresh.last_played = old.last_played;
+    fresh.created = old.created;
+    fresh.icon = old.icon.clone();
+    fresh.java_path = old.java_path.clone();
+    fresh.max_ram_mb = old.max_ram_mb.max(fresh.max_ram_mb);
+    fresh.save(paths)?;
+    Instance::delete(paths, inst_name)?;
+    Instance::rename(paths, &tmp_name, inst_name)?;
+    Ok(warnings)
 }
 
 async fn install_into(paths: &Paths, http: &reqwest::Client, c: &mut Community, cf_key: Option<&str>, id: &str, e: &Value, inst: &mut Instance) -> Result<Vec<String>> {

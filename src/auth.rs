@@ -88,7 +88,7 @@ fn xsts_error(code: Option<u64>) -> &'static str {
 
 /// Returns (minecraft token, seconds valid, uuid, username).
 async fn minecraft_login(http: &reqwest::Client, ms_token: &str) -> Result<(String, u64, String, String)> {
-    let xbl: Value = http
+    let xbl = http
         .post("https://user.auth.xboxlive.com/user/authenticate")
         .header("Accept", "application/json")
         .json(&json!({
@@ -96,7 +96,9 @@ async fn minecraft_login(http: &reqwest::Client, ms_token: &str) -> Result<(Stri
             "RelyingParty": "http://auth.xboxlive.com",
             "TokenType": "JWT"
         }))
-        .send().await?.error_for_status()?.json().await?;
+        .send().await.context("Xbox Live sign-in")?;
+    if !xbl.status().is_success() { bail!("Xbox Live sign-in failed (HTTP {})", xbl.status().as_u16()); }
+    let xbl: Value = xbl.json().await?;
     let xbl_token = xbl["Token"].as_str().context("no Xbox Live token")?;
 
     let r = http
@@ -114,10 +116,20 @@ async fn minecraft_login(http: &reqwest::Client, ms_token: &str) -> Result<(Stri
     let xsts_token = xsts["Token"].as_str().context("no XSTS token")?;
     let uhs = xsts["DisplayClaims"]["xui"][0]["uhs"].as_str().context("no user hash")?;
 
-    let mc: Value = http
+    let mc = http
         .post("https://api.minecraftservices.com/authentication/login_with_xbox")
         .json(&json!({"identityToken": format!("XBL3.0 x={uhs};{xsts_token}")}))
-        .send().await?.error_for_status()?.json().await?;
+        .send().await.context("Minecraft sign-in")?;
+    let st = mc.status();
+    if !st.is_success() {
+        let body = mc.text().await.unwrap_or_default();
+        if st == reqwest::StatusCode::FORBIDDEN {
+            // New Azure apps must be approved by Mojang before they may use the Minecraft API.
+            bail!("Minecraft rejected this Azure app (HTTP 403). The app id in config.json must be approved for Minecraft: apply at https://aka.ms/mce-reviewappid. Server said: {}", body.chars().take(200).collect::<String>());
+        }
+        bail!("Minecraft sign-in failed (HTTP {}): {}", st.as_u16(), body.chars().take(200).collect::<String>());
+    }
+    let mc: Value = mc.json().await?;
     let access = mc["access_token"].as_str().context("no Minecraft token")?;
     let expires = mc["expires_in"].as_u64().unwrap_or(86400);
 
@@ -155,10 +167,17 @@ fn open_browser(url: &str) {
     let _ = r; // the URL is printed too, so a failure here is fine
 }
 
+/// The sign-in page of the browser login in progress, so a GUI can offer it when no browser opened.
+pub static LOGIN_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Waits for Microsoft to redirect the browser back to us and returns the authorization code.
-async fn wait_for_redirect(listener: &TcpListener, state: &str) -> Result<String> {
+/// Listens on IPv4 and (when available) IPv6, since browsers may resolve "localhost" to either.
+async fn wait_for_redirect(v4: &TcpListener, v6: Option<&TcpListener>, state: &str) -> Result<String> {
     loop {
-        let (mut sock, _) = listener.accept().await?;
+        let (mut sock, _) = match v6 {
+            Some(v6) => tokio::select! { r = v4.accept() => r?, r = v6.accept() => r? },
+            None => v4.accept().await?,
+        };
         let mut buf = vec![0u8; 8192];
         let n = sock.read(&mut buf).await?;
         let req = String::from_utf8_lossy(&buf[..n]).into_owned();
@@ -186,7 +205,10 @@ async fn wait_for_redirect(listener: &TcpListener, state: &str) -> Result<String
 
 async fn browser_flow(http: &reqwest::Client, cid: &str) -> Result<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let redirect = format!("http://localhost:{}", listener.local_addr()?.port());
+    let listener6 = TcpListener::bind(("::1", listener.local_addr()?.port())).await.ok();
+    // "http://127.0.0.1" (any port) must be a redirect URI of the Azure app ("Mobile and desktop applications").
+    // The IP (not "localhost") avoids browsers trying IPv6 first.
+    let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let verifier = rand_b64(32);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = rand_b64(16);
@@ -205,8 +227,11 @@ async fn browser_flow(http: &reqwest::Client, cid: &str) -> Result<Value> {
         ],
     )?;
     println!("Opening your browser to sign in. If it doesn't open, visit:\n{url}");
+    *LOGIN_URL.lock().unwrap() = Some(url.to_string());
     open_browser(url.as_str());
-    let code = tokio::time::timeout(Duration::from_secs(300), wait_for_redirect(&listener, &state)).await.context("login timed out")??;
+    let code = tokio::time::timeout(Duration::from_secs(300), wait_for_redirect(&listener, listener6.as_ref(), &state)).await;
+    *LOGIN_URL.lock().unwrap() = None;
+    let code = code.context("login timed out")??;
     let r = token_request(http, &[
         ("client_id", cid),
         ("grant_type", "authorization_code"),
@@ -216,7 +241,7 @@ async fn browser_flow(http: &reqwest::Client, cid: &str) -> Result<Value> {
         ("scope", SCOPE),
     ]).await?;
     if !r["access_token"].is_string() {
-        bail!("token exchange failed: {}", r["error_description"].as_str().unwrap_or("unknown error"));
+        bail!("Microsoft token exchange failed: {} {}", r["error"].as_str().unwrap_or(""), r["error_description"].as_str().unwrap_or("unknown error"));
     }
     Ok(r)
 }
