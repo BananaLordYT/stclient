@@ -1,0 +1,49 @@
+app-id: io.github.BananaLordYT.STClient
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: stclient
+finish-args:
+  # Minecraft accounts, mods, Library and chat
+  - --share=network
+  - --share=ipc
+  # window and the game (OpenGL)
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # game sound
+  - --socket=pulseaudio
+  # Discord status (Discord installed natively or as a Flatpak)
+  - --filesystem=xdg-run/discord-ipc-0
+  - --filesystem=xdg-run/app/com.discordapp.Discord:create
+  # importing instances from other launchers (read-only)
+  - --filesystem=~/.minecraft:ro
+modules:
+  - name: stclient
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 stclient /app/bin/stclient
+      - install -Dm644 io.github.BananaLordYT.STClient.desktop -t /app/share/applications
+      - install -Dm644 io.github.BananaLordYT.STClient.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/io.github.BananaLordYT.STClient.png
+      - install -Dm644 icon-64.png /app/share/icons/hicolor/64x64/apps/io.github.BananaLordYT.STClient.png
+    sources:
+      - type: file
+        url: https://github.com/BananaLordYT/stclient/releases/download/v0.6.1/STClient-Linux-v0.6.1
+        sha256: c380d37ac1415fcbbd09ed600eb3a644aa42e0c1de7e3830aa6656d2ccffae2b
+        dest-filename: stclient
+        only-arches: [x86_64]
+        # Flathub's bot watches GitHub releases and updates this link + checksum by itself
+        x-checker-data:
+          type: json
+          url: https://api.github.com/repos/BananaLordYT/stclient/releases/latest
+          version-query: .tag_name | sub("^v"; "")
+          url-query: '.assets[] | select(.name == "STClient-Linux-v" + $version) | .browser_download_url'
+      - type: file
+        path: io.github.BananaLordYT.STClient.desktop
+      - type: file
+        path: io.github.BananaLordYT.STClient.metainfo.xml
+      - type: file
+        path: icon-256.png
+      - type: file
+        path: icon-64.png

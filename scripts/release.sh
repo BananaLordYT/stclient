@@ -67,7 +67,7 @@ Version: $VERSION
 Section: games
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.31), libgl1, libxkbcommon0
+Depends: libc6 (>= 2.39), libgl1, libegl1, libxkbcommon0
 Recommends: xdg-utils, xdg-desktop-portal
 Installed-Size: $(du -sk "$DEB_ROOT/usr" | cut -f1)
 Maintainer: STClient <https://stclient.run.place>
@@ -85,6 +85,7 @@ cp "$DIST/STClient-Linux-v$VERSION.deb" "versions/STClient Linux v$VERSION.deb"
 echo "== signing the update manifest"
 ./target/release/stclient release prepare --key "$KEY" --repo "$REPO" --version "$VERSION" --notes "$NOTES" --out "$DIST" \
   "linux:x86_64:$DIST/STClient-Linux-v$VERSION" \
+  "linux-deb:x86_64:$DIST/STClient-Linux-v$VERSION.deb" \
   "windows:x86_64:$DIST/STClient-Windows-v$VERSION.exe"
 
 if [ "${PUBLISH:-0}" = "1" ]; then

@@ -62,6 +62,16 @@ pub struct Available {
     pub asset: Asset,
 }
 
+/// Installed from the .deb (dpkg owns /usr/bin/stclient): updates are new .deb packages,
+/// installed with the system's password prompt.
+pub fn deb_install() -> bool {
+    !flatpak() && install_target().map(|t| t == Path::new("/usr/bin/stclient")).unwrap_or(false)
+        && Path::new("/var/lib/dpkg/info/stclient.list").exists()
+}
+
+/// Which build in the release manifest this install uses ("linux-deb" for .deb installs).
+pub fn target_os() -> &'static str { if deb_install() { "linux-deb" } else { os() } }
+
 pub fn os() -> &'static str { if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" } }
 pub fn arch() -> &'static str { std::env::consts::ARCH }
 
@@ -127,7 +137,9 @@ pub async fn check(paths: &Paths, http: &reqwest::Client) -> Result<Option<Avail
     let m = verify_manifest(&mbytes, &sig)?;
     if !newer(&m.version, CURRENT) { return Ok(None); }
     if semver(&m.version) != semver(tag) { bail!("release tag {tag} does not match its signed manifest ({})", m.version); }
-    let asset = m.assets.iter().find(|a| a.os == os() && a.arch == arch()).cloned()
+    // .deb installs take the .deb; releases without one fall back to the plain build (shown, not installed)
+    let asset = m.assets.iter().find(|a| a.os == target_os() && a.arch == arch())
+        .or_else(|| m.assets.iter().find(|a| a.os == os() && a.arch == arch())).cloned()
         .with_context(|| format!("release {} has no build for {} {}", m.version, os(), arch()))?;
     if !asset.url.starts_with("https://") { bail!("refusing a non-HTTPS download URL"); }
     Ok(Some(Available { version: m.version, notes: m.notes, asset }))
@@ -185,7 +197,11 @@ pub fn install_target() -> Result<PathBuf> {
 
 /// True when STClient was installed by a system package (.deb into /usr/bin): it cannot replace
 /// itself, so updates come as a new package instead.
+/// True inside the Flathub package: Flatpak updates the app, so the launcher never updates itself there.
+pub fn flatpak() -> bool { std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists() }
+
 pub fn system_package() -> bool {
+    if flatpak() { return true; }
     let Ok(t) = install_target() else { return false };
     if std::env::var_os("APPIMAGE").is_some() { return false; }
     let Some(dir) = t.parent() else { return false };
@@ -237,6 +253,28 @@ pub fn install_staged(paths: &Paths) -> Result<Option<PathBuf>> {
     Ok(Some(target))
 }
 
+/// Installs a staged .deb with `pkexec apt-get` (the desktop asks for the password).
+/// Runs in the background; returns when apt is done.
+pub async fn install_staged_deb(paths: &Paths) -> Result<()> {
+    let s = staged(paths).context("no update is downloaded")?;
+    if s.file.extension().and_then(|e| e.to_str()) != Some("deb") { bail!("the downloaded update is not a .deb package"); }
+    if sha256_file(&s.file)? != s.sha256 {
+        let _ = std::fs::remove_file(staged_path(paths));
+        bail!("the downloaded update failed verification and was discarded");
+    }
+    let st = tokio::process::Command::new("pkexec")
+        .args(["apt-get", "install", "-y", "--allow-downgrades"]).arg(&s.file)
+        .status().await.context("could not start pkexec (install the .deb by opening it instead)")?;
+    match st.code() {
+        Some(0) => {}
+        Some(126) | Some(127) => bail!("the password prompt was cancelled"),
+        _ => bail!("installing the package failed ({st})"),
+    }
+    let _ = std::fs::remove_file(staged_path(paths));
+    let _ = std::fs::remove_dir_all(s.file.parent().unwrap_or(&s.file));
+    Ok(())
+}
+
 /// Starts `exe` with the current arguments (used after installing an update).
 pub fn restart_into(exe: &Path) -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -265,6 +303,7 @@ pub fn on_startup(paths: &Paths) -> Option<PathBuf> {
             }
         }
     }
+    if deb_install() { return None; } // a staged .deb is installed from the app (password prompt)
     match install_staged(paths) {
         Ok(p) => p,
         Err(e) => { eprintln!("update: {e:#}"); None }

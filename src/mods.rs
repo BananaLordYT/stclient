@@ -114,11 +114,34 @@ pub fn fmt_count(n: u64) -> String {
     }
 }
 
-/// CurseForge API key: env STCLIENT_CF_API_KEY or {"curseforge_api_key": "..."} in config.json.
+/// Stands in for an API key: "use STClient's server, which holds the key" (supabase/functions/cf-proxy).
+pub const CF_PROXY: &str = "@stclient-server";
+
+/// CurseForge access: a personal key (env STCLIENT_CF_API_KEY or "curseforge_api_key" in config.json),
+/// otherwise STClient's server. Always Some; the Option stays for callers that skip CurseForge.
 pub fn cf_key(paths: &Paths) -> Option<String> {
     if let Ok(k) = std::env::var("STCLIENT_CF_API_KEY") { if !k.is_empty() { return Some(k); } }
-    let cfg: Value = serde_json::from_slice(&std::fs::read(paths.root.join("config.json")).ok()?).ok()?;
-    cfg["curseforge_api_key"].as_str().filter(|s| !s.is_empty()).map(String::from)
+    let personal = std::fs::read(paths.root.join("config.json")).ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|c| c["curseforge_api_key"].as_str().filter(|s| !s.is_empty()).map(String::from));
+    Some(personal.unwrap_or_else(|| CF_PROXY.into()))
+}
+
+/// True when STClient's server cannot serve CurseForge (not set up, or its key is refused).
+fn cf_unavailable(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).filter_map(|r| r.status())
+        // 404: not deployed, 503: no key saved, 401/403: CurseForge refuses the server's key
+        .any(|st| matches!(st.as_u16(), 401 | 403 | 404 | 503))
+}
+
+/// GET a CurseForge API path ("/mods/search"): directly with a personal key, or through STClient's server.
+fn cf_get(http: &reqwest::Client, key: &str, path: &str) -> reqwest::RequestBuilder {
+    if key == CF_PROXY {
+        let (url, anon) = crate::community::server();
+        http.get(format!("{url}/functions/v1/cf-proxy/v1{path}")).header("apikey", &anon).header("Authorization", format!("Bearer {anon}"))
+    } else {
+        http.get(format!("{CURSEFORGE}{path}")).header("x-api-key", key)
+    }
 }
 
 fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
@@ -126,7 +149,7 @@ fn strs(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_ma
 
 /// CurseForge category id for a Modrinth-style slug, by name ("game-mechanics" ~ "Game Mechanics").
 async fn cf_category(http: &reqwest::Client, key: &str, kind: Kind, slug: &str) -> Option<u64> {
-    let v: Value = http.get(format!("{CURSEFORGE}/categories")).header("x-api-key", key)
+    let v: Value = cf_get(http, key, "/categories")
         .query(&[("gameId", "432".to_string()), ("classId", kind.cf_class().to_string())])
         .send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
     let want = slug.replace('-', " ").to_lowercase();
@@ -195,9 +218,7 @@ async fn search_curseforge(http: &reqwest::Client, key: &str, f: &Filter, offset
             None => return Ok(vec![]), // CurseForge has no such category: show nothing rather than everything
         }
     }
-    let v: Value = http
-        .get(format!("{CURSEFORGE}/mods/search"))
-        .header("x-api-key", key)
+    let v: Value = cf_get(http, key, "/mods/search")
         .header("Accept", "application/json")
         .query(&q)
         .send().await?.error_for_status()?.json().await?;
@@ -236,9 +257,11 @@ pub async fn search_all(http: &reqwest::Client, cf_key: Option<&str>, source: Op
     }
     if source.map_or(true, |x| x == Source::CurseForge) {
         match cf_key {
-            None => warns.push("CurseForge skipped: no API key (set curseforge_api_key in Settings)".into()),
+            None => warns.push("CurseForge skipped".into()),
             Some(k) => match search_curseforge(http, k, f, offset).await {
                 Ok(v) => lists.push(v),
+                // the server has no CurseForge key yet (503) or the function isn't deployed (404): Modrinth only, quietly
+                Err(e) if k == CF_PROXY && cf_unavailable(&e) => {}
                 Err(e) => warns.push(format!("CurseForge: {e:#}")),
             },
         }
@@ -297,9 +320,7 @@ async fn curseforge_file(http: &reqwest::Client, key: &str, id: &str, kind: Kind
     if kind == Kind::Mod {
         if let Some(c) = loader.and_then(cf_loader) { q.push(("modLoaderType", c.to_string())); }
     }
-    let v: Value = http
-        .get(format!("{CURSEFORGE}/mods/{id}/files"))
-        .header("x-api-key", key)
+    let v: Value = cf_get(http, key, &format!("/mods/{id}/files"))
         .header("Accept", "application/json")
         .query(&q)
         .send().await?.error_for_status()?.json().await?;
@@ -325,7 +346,7 @@ async fn project_title(http: &reqwest::Client, src: Source, key: Option<&str>, i
             v["title"].as_str().map(String::from)
         }
         Source::CurseForge => {
-            let v: Value = http.get(format!("{CURSEFORGE}/mods/{id}")).header("x-api-key", key?).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+            let v: Value = cf_get(http, key?, &format!("/mods/{id}")).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
             v["data"]["name"].as_str().map(String::from)
         }
     }
@@ -490,4 +511,21 @@ pub async fn apply_update(paths: &Paths, http: &reqwest::Client, inst_name: &str
     item.version = u.to.clone();
     Instance::record(paths, inst_name, vec![item])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod cf_tests {
+    use super::*;
+    #[test]
+    fn no_personal_key_uses_the_server() {
+        let root = std::env::temp_dir().join(format!("stclient-cf-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths { root: root.clone() };
+        if std::env::var("STCLIENT_CF_API_KEY").is_err() {
+            assert_eq!(cf_key(&paths).as_deref(), Some(CF_PROXY));
+            std::fs::write(root.join("config.json"), br#"{"curseforge_api_key":"abc"}"#).unwrap();
+            assert_eq!(cf_key(&paths).as_deref(), Some("abc"), "a personal key wins");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

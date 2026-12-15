@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=STClient
+GenericName=Minecraft Launcher
+Comment=Minecraft launcher with mods, a community Library and friends
+Exec=stclient
+Icon=io.github.BananaLordYT.STClient
+Terminal=false
+Categories=Game;
+Keywords=minecraft;launcher;mods;modrinth;curseforge;
+StartupWMClass=io.github.BananaLordYT.STClient

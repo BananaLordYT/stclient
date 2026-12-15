@@ -74,6 +74,8 @@ pub struct UpdateUi {
     pub error: Option<String>,
     pub dismissed: bool,
     pub last_check: Option<Instant>,
+    /// a .deb update is being installed (password prompt / apt running)
+    pub installing: bool,
 }
 
 /// A confirmation popup. Nothing happens until Confirm is pressed.
@@ -657,6 +659,10 @@ impl App {
 
     pub fn check_updates(&mut self, manual: bool) {
         if self.update.checking { return; }
+        if updater::flatpak() {
+            if manual { self.toast(ToastKind::Info, "STClient from Flathub is updated by your software manager"); }
+            return;
+        }
         self.update.checking = true;
         self.update.error = None;
         self.update.last_check = Some(Instant::now());
@@ -665,7 +671,8 @@ impl App {
             let res = async {
                 match updater::check(&p, &h).await? {
                     // installed from the .deb: the new version comes as a new package, not downloaded here
-                    Some(av) if updater::system_package() => anyhow::Ok(Some((av, None))),
+                    // .deb: download the new .deb (installed with a password prompt); other system installs only show it
+                    Some(av) if updater::system_package() && !(updater::deb_install() && av.asset.os == "linux-deb") => anyhow::Ok(Some((av, None))),
                     Some(av) => { let st = updater::download(&p, &h, &av).await?; anyhow::Ok(Some((av, Some(st)))) }
                     None => Ok(None),
                 }
@@ -697,6 +704,25 @@ impl App {
 
     /// "Restart now": install the verified update, start the new build, close this one.
     pub fn restart_to_update(&mut self) {
+        if updater::deb_install() {
+            if self.update.installing { return; }
+            self.update.installing = true;
+            let p = self.paths.clone();
+            self.spawn(async move {
+                let res = updater::install_staged_deb(&p).await;
+                Msg::Apply(Box::new(move |a: &mut App| {
+                    a.update.installing = false;
+                    match res {
+                        Ok(()) => match updater::restart_into(std::path::Path::new("/usr/bin/stclient")) {
+                            Ok(()) => a.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => a.toast(ToastKind::Error, format!("Updated. Start STClient again: {e:#}")),
+                        },
+                        Err(e) => a.toast(ToastKind::Error, format!("Update not installed: {e:#}")),
+                    }
+                }))
+            });
+            return;
+        }
         match updater::install_staged(&self.paths) {
             Ok(Some(exe)) => match updater::restart_into(&exe) {
                 Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -1040,7 +1066,9 @@ impl App {
         if self.section == Section::Social && self.me.is_none() { self.go(Section::Home); }
 
         self.title_bar(ctx);
-        if self.wizard.is_some() {
+        if pages::terms::needed(self) {
+            pages::terms::show(self, ctx);
+        } else if self.wizard.is_some() {
             wizard::show(self, ctx);
         } else {
             self.navigation(ctx);
@@ -1117,8 +1145,13 @@ fn main() -> eframe::Result<()> {
         .with_decorations(false) // custom STClient title bar
         .with_resizable(true)
         .with_title("STClient")
-        .with_app_id("stclient");
+        // the window must carry the Flatpak app ID there, or the desktop shows no icon
+        .with_app_id(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "stclient".into()));
     if let Some(i) = icon { vb = vb.with_icon(i); }
     let opts = eframe::NativeOptions { viewport: vb, ..Default::default() };
+    // The system file dialogs (rfd over the XDG portal) talk D-Bus through tokio and are opened from this
+    // UI thread: give it a runtime context for the whole run, or every "Choose file…" panics.
+    let dialog_rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().thread_name("stclient-dialogs").build().expect("tokio runtime for file dialogs");
+    let _dialogs = dialog_rt.enter();
     eframe::run_native("STClient", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, paths)))))
 }

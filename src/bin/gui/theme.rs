@@ -37,6 +37,8 @@ pub struct Settings {
     pub discord_show_name: bool,
     /// Show the server I'm on in the Discord status.
     pub discord_show_server: bool,
+    /// Version (date) of the Terms of Service + Privacy Policy the user accepted; empty = not yet.
+    pub terms_accepted: String,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
             discord_rpc: true,
             discord_show_name: true,
             discord_show_server: true,
+            terms_accepted: String::new(),
         }
     }
 }

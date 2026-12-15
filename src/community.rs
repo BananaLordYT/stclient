@@ -12,6 +12,12 @@ use std::{path::Path, time::{SystemTime, UNIX_EPOCH}};
 const DEFAULT_URL: &str = "https://yfnlozbmbbmiteomvycf.supabase.co";
 const DEFAULT_KEY: &str = "sb_publishable_cI843EsjwWlZvj2lhy_jqQ_3yVARrk1";
 
+/// The STClient server (URL, publishable key), as used by Community::new.
+pub fn server() -> (String, String) {
+    (std::env::var("STCLIENT_SUPABASE_URL").unwrap_or_else(|_| DEFAULT_URL.into()),
+     std::env::var("STCLIENT_SUPABASE_KEY").unwrap_or_else(|_| DEFAULT_KEY.into()))
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Session {
     access_token: String,
@@ -305,7 +311,7 @@ impl Community {
         Ok(())
     }
     pub async fn inbox(&mut self) -> Result<Value> {
-        self.req(Method::GET, "/rest/v1/messages", &[("select", "body,created_at,conversation_id,sender:profiles(username)".into()), ("order", "created_at.desc".into()), ("limit", "30".into())], None, None).await
+        self.req(Method::GET, "/rest/v1/messages", &[("select", "body,created_at,conversation_id,sender:profiles!messages_sender_id_fkey(username)".into()), ("order", "created_at.desc".into()), ("limit", "30".into())], None, None).await
     }
     pub async fn notifications(&mut self) -> Result<Value> {
         let mut v = self.req(Method::GET, "/rest/v1/notifications", &[("select", "*".into()), ("read", "eq.false".into()), ("order", "created_at.desc".into()), ("limit", "50".into())], None, None).await?;
@@ -354,7 +360,7 @@ impl Community {
     }
     pub async fn messages_of(&mut self, conversation: &str) -> Result<Value> {
         self.req(Method::GET, "/rest/v1/messages", &[
-            ("select", "*,sender:profiles(id,username)".into()),
+            ("select", "*,sender:profiles!messages_sender_id_fkey(id,username)".into()),
             ("conversation_id", format!("eq.{}", clean_uuid(conversation)?)),
             ("order", "created_at.desc".into()), ("limit", "100".into()),
         ], None, None).await
@@ -560,7 +566,7 @@ impl Community {
         Ok(())
     }
     pub async fn admin_logs(&mut self) -> Result<Value> {
-        self.req(Method::GET, "/rest/v1/moderation_logs", &[("select", "action,target,details,created_at,actor:profiles(username)".into()), ("order", "created_at.desc".into()), ("limit", "60".into())], None, None).await
+        self.req(Method::GET, "/rest/v1/moderation_logs", &[("select", "action,target,details,created_at,actor:profiles!moderation_logs_actor_id_fkey(username)".into()), ("order", "created_at.desc".into()), ("limit", "60".into())], None, None).await
     }
 
     // =================================================================== STClient accounts

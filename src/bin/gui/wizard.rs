@@ -29,15 +29,34 @@ fn finish(app: &mut App) {
     app.go(Section::Home);
 }
 
+const SETUP_BG: &[u8] = include_bytes!("../../../assets/setup-bg.jpg");
+
+/// Background of the first-start pages (terms + setup), decoded once.
+pub fn setup_background(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("setup_bg_tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) { return Some(t); }
+    let img = widgets::decode_image(SETUP_BG, 1920)?;
+    let tex = ctx.load_texture("setup_bg", img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Paints the setup background over `rect` (falls back to the generated banner).
+pub fn paint_setup_background(app: &mut App, ui: &egui::Ui, rect: egui::Rect) {
+    let p = app.p;
+    let tex = match setup_background(ui.ctx()) {
+        Some(t) => t,
+        None => { let latest = app.latest.0.clone(); app.banner_for(&latest, None) }
+    };
+    art::paint_cover(ui.painter(), rect, &tex, 0.0, egui::Color32::from_gray(if p.dark { 175 } else { 225 }));
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let p = app.p;
     let Some(step) = app.wizard.as_ref().map(|w| w.step) else { return };
     egui::CentralPanel::default().frame(egui::Frame::none().fill(p.bg)).show(ctx, |ui| {
         let rect = ui.max_rect();
-        // generated landscape behind the card
-        let latest = app.latest.0.clone();
-        let tex = app.banner_for(&latest, None);
-        art::paint_cover(ui.painter(), rect, &tex, 0.0, egui::Color32::from_gray(if p.dark { 90 } else { 200 }));
+        paint_setup_background(app, ui, rect);
         let t = ((ctx.input(|i| i.time) - app.wizard.as_ref().map_or(0.0, |w| w.changed)) / 0.25).clamp(0.0, 1.0) as f32;
         if app.settings.animations && t < 1.0 { ctx.request_repaint(); }
         let ease = if app.settings.animations { 1.0 - (1.0 - t).powi(3) } else { 1.0 };

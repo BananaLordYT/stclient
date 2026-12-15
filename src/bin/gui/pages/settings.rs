@@ -23,7 +23,6 @@ pub struct State {
     pub ms_task: Option<tokio::task::AbortHandle>,
     pub cfg_loaded: bool,
     pub ms_id: String,
-    pub cf_key: String,
     pub update_repo: String,
     pub skin_slim: bool,
     // Java
@@ -366,14 +365,26 @@ fn updates(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if widgets::primary_if(ui, &p, if app.update.checking { "Checking…" } else { "Check for updates" }, !app.update.checking).clicked() { app.check_updates(true); }
             if app.update.checking { ui.spinner(); }
+            // found and downloaded: install right here
+            if app.update.staged.is_some() {
+                let busy = app.update.installing;
+                if widgets::primary_if(ui, &p, if busy { "Installing…" } else { "Restart now" }, !busy)
+                    .on_hover_text("Installs the update and starts STClient again").clicked() { app.restart_to_update(); }
+                if busy { ui.spinner(); }
+            }
         });
         if let Some(st) = app.update.staged.clone() {
             ui.add_space(6.0);
             ui.label(RichText::new(format!("Version {} is downloaded and verified.", st.version)).color(p.ok));
-            ui.horizontal(|ui| {
-                if widgets::primary(ui, &p, "Restart now").clicked() { app.restart_to_update(); }
-                if ui.button("Later").on_hover_text("Installs the next time STClient starts").clicked() { app.update.dismissed = true; app.toast(ToastKind::Info, "The update will be installed next time STClient starts"); }
-            });
+            if updater::deb_install() {
+                ui.label(RichText::new("Restart now asks for your password, installs the new .deb and starts STClient again.").small().color(p.weak));
+            } else if ui.button("Later").on_hover_text("Installs the next time STClient starts").clicked() {
+                app.update.dismissed = true; app.toast(ToastKind::Info, "The update will be installed next time STClient starts");
+            }
+        } else if let Some(av) = app.update.available.clone() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("Version {} is out.", av.version)).color(p.ok));
+            if widgets::primary(ui, &p, "Download .deb").clicked() { super::open_url("https://stclient.run.place/downloads/direct-deb/"); }
         }
         if let Some(e) = &app.update.error { ui.label(RichText::new(format!("Last check failed: {e}")).small().color(p.warn)); }
     });
@@ -388,7 +399,6 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     if !app.set.cfg_loaded {
         let c = load_cfg(app);
         app.set.ms_id = c["ms_client_id"].as_str().unwrap_or("").into();
-        app.set.cf_key = c["curseforge_api_key"].as_str().unwrap_or("").into();
         app.set.update_repo = c["update_repo"].as_str().unwrap_or("").into();
         app.set.cfg_loaded = true;
     }
@@ -396,13 +406,11 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
         ui.set_width(ui.available_width());
         egui::Grid::new("adv").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
             ui.label("Microsoft client ID"); ui.add(egui::TextEdit::singleline(&mut app.set.ms_id).hint_text("default").desired_width(320.0)); ui.end_row();
-            ui.label("CurseForge API key"); ui.add(egui::TextEdit::singleline(&mut app.set.cf_key).password(true).desired_width(320.0)); ui.end_row();
             ui.label("Update repository"); ui.add(egui::TextEdit::singleline(&mut app.set.update_repo).hint_text(updater::DEFAULT_REPO).desired_width(320.0)); ui.end_row();
         });
         if widgets::primary(ui, &p, "Save").clicked() {
             let mut c = load_cfg(app);
             c["ms_client_id"] = app.set.ms_id.trim().into();
-            c["curseforge_api_key"] = app.set.cf_key.trim().into();
             if app.set.update_repo.trim().is_empty() { if let Some(o) = c.as_object_mut() { o.remove("update_repo"); } } else { c["update_repo"] = app.set.update_repo.trim().into(); }
             match std::fs::write(app.paths.root.join("config.json"), serde_json::to_vec_pretty(&c).unwrap_or_default()) {
                 Ok(()) => app.toast(ToastKind::Success, "Saved"),

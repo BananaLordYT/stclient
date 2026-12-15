@@ -280,6 +280,7 @@ fn renders_every_view_in_every_layout() {
     let paths = data_dir("views");
     let mut st = Settings::default();
     st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
     st.save(&paths).unwrap();
     stclient::instance::Instance::create(&paths, "Test World", "1.20.1", 2048).unwrap();
     let ctx = egui::Context::default();
@@ -320,7 +321,13 @@ fn wizard_steps_render() {
     let paths = data_dir("wizard");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, paths.clone());
-    assert!(app.wizard.is_some(), "a fresh install starts with the setup wizard");
+    assert!(crate::pages::terms::needed(&app), "a fresh install first asks to accept the Terms and Privacy Policy");
+    run_frames(&mut app, &ctx, 3);
+    assert!(crate::pages::terms::needed(&app), "nothing is accepted without ticking both boxes");
+    app.settings.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    app.save_settings();
+    assert!(!crate::pages::terms::needed(&App::build(&ctx, paths.clone())), "acceptance is remembered");
+    assert!(app.wizard.is_some(), "after the terms, a fresh install starts with the setup wizard");
     for step in [wizard::Step::Account, wizard::Step::Minecraft, wizard::Step::Instance, wizard::Step::Done] {
         app.wizard.as_mut().unwrap().step = step;
         run_frames(&mut app, &ctx, 3);

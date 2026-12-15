@@ -40,10 +40,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ui.label(RichText::new(format!("STClient {} is ready", st.version)).strong());
                             let notes = app.update.available.as_ref().map(|a| a.notes.clone()).unwrap_or_default();
                             ui.label(RichText::new(if notes.is_empty() { "Verified and downloaded. Restart to install it.".into() } else { notes }).color(p.weak));
+                            if stclient::updater::deb_install() { ui.label(RichText::new("Your system will ask for your password to install it.").small().color(p.weak)); }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Later").on_hover_text("It will be installed the next time STClient starts").clicked() { app.update.dismissed = true; }
-                            if widgets::primary(ui, &p, "Restart now").clicked() { app.restart_to_update(); }
+                            let busy = app.update.installing;
+                            if widgets::primary_if(ui, &p, if busy { "Installing…" } else { "Restart now" }, !busy).clicked() { app.restart_to_update(); }
                         });
                     });
                 });

@@ -1,6 +1,6 @@
 [package]
 name = "stclient"
-version = "0.5.0"
+version = "0.6.2"
 edition = "2021"
 description = "Fast Rust Minecraft launcher core"
 
@@ -21,10 +21,11 @@ required-features = ["gui"]
 gui = ["dep:eframe", "dep:rfd", "dep:image"]
 
 [dependencies]
-rfd = { version = "0.15", optional = true }
+# xdg-portal: native file dialogs that also work inside the Flatpak sandbox (falls back to zenity)
+rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 eframe = { version = "0.29", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "time", "net", "io-util", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "time", "net", "io-util", "sync", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

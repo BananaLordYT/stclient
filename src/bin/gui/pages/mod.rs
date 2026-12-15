@@ -8,6 +8,7 @@ pub mod instances;
 pub mod library;
 pub mod settings;
 pub mod social;
+pub mod terms;
 
 use eframe::egui::{self, RichText};
 

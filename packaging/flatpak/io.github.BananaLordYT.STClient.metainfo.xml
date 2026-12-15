@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.BananaLordYT.STClient</id>
+  <name>STClient</name>
+  <summary>Minecraft launcher with mods, a Library and friends</summary>
+  <developer id="io.github.bananalordyt">
+    <name>BananaLordYT</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary=https://stclient.run.place/tos/</project_license>
+  <description>
+    <p>
+      STClient is a free launcher for Minecraft: Java Edition. Create instances for any version
+      with Fabric, Forge, NeoForge or Quilt, install mods from Modrinth and CurseForge, and
+      play together with friends.
+    </p>
+    <ul>
+      <li>Instances with their own mods, worlds, Java and memory settings</li>
+      <li>Mod browser with one-click updates that keep your Minecraft version</li>
+      <li>Community Library of ready-made modpacks you can install and like</li>
+      <li>Friends, live chat with images and files, and one-click joining of friends' servers</li>
+      <li>Crash screen that finds missing mod dependencies and downloads them</li>
+      <li>Built-in Java, backups, and Discord status</li>
+    </ul>
+    <p>
+      Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+      A Minecraft: Java Edition account is needed to play online.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.BananaLordYT.STClient.desktop</launchable>
+  <url type="homepage">https://stclient.run.place</url>
+  <url type="help">https://stclient.run.place/faq/</url>
+  <url type="contact">https://discord.gg/8AWtK6wBpB</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://stclient.run.place/stclient-app.jpeg</image>
+      <caption>Home with the selected instance, recent servers and friends</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#a6e3b0</color>
+    <color type="primary" scheme_preference="dark">#1b4d2a</color>
+  </branding>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-info">mild</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+  </content_rating>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <keywords>
+    <keyword>minecraft</keyword>
+    <keyword>launcher</keyword>
+    <keyword>mods</keyword>
+    <keyword>modpack</keyword>
+  </keywords>
+  <releases>
+    <release version="0.6.2" date="2026-12-13">
+      <description>
+        <p>CurseForge mods and modpacks for everyone, without a personal API key.</p>
+      </description>
+    </release>
+    <release version="0.6.1" date="2026-12-13">
+      <description>
+        <p>Fixed a crash when opening a file picker.</p>
+      </description>
+    </release>
+    <release version="0.6.0" date="2026-12-13">
+      <description>
+        <ul>
+          <li>Terms of Service and Privacy Policy on first start</li>
+          <li>Updates through your software manager when installed from Flathub</li>
+          <li>System file dialogs</li>
+          <li>Fixed messages failing to load</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.5.0" date="2026-12-12">
+      <description>
+        <ul>
+          <li>Live game log and a crash screen that downloads missing dependencies</li>
+          <li>Mods tab with Update All, built-in Java, backups and recent servers</li>
+          <li>Likes, Library updates, live chat with images and files, friend cards with Join</li>
+          <li>Discord status</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

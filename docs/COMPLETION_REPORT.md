@@ -1,4 +1,4 @@
-# STClient 0.5.0 — completion report
+# STClient 0.6.2 — completion report
 
 This is the state of the work, what was checked and how, and what still has to be done
 outside the code (deploying the backend, publishing a release).
