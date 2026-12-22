@@ -770,3 +770,18 @@ fn no_text_is_drawn_over_other_text() {
         panic!("{} overlapping text spot(s):\n{}", list.len(), list.iter().take(80).cloned().collect::<Vec<_>>().join("\n"));
     }
 }
+
+#[test]
+fn social_mod_is_off_while_signed_out() {
+    let paths = data_dir("socialmod-off");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.me_gen += 1; // ignore the startup profile check (no session here)
+    assert!(app.settings.social_mod, "switched on by default");
+    app.me = None;
+    assert!(!app.social_mod_on(), "not signed in to STClient: the mod stays out of games");
+    app.set_me(Some(staff_me()));
+    assert!(app.social_mod_on(), "signed in: the saved choice applies");
+    app.settings.social_mod = false;
+    assert!(!app.social_mod_on());
+}

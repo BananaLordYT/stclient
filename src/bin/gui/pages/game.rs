@@ -63,7 +63,7 @@ pub fn launch(app: &mut App, name: String, quick: Option<QuickPlay>) {
     app.game.output_inst = name.clone();
     app.game.crash = None;
     app.game.started_at = Some(crate::now_secs());
-    let opts = launch::LaunchOpts { kill: kill.clone(), output: Some(out.clone()), quick_play: quick, social_mod: Some(app.settings.social_mod) };
+    let opts = launch::LaunchOpts { kill: kill.clone(), output: Some(out.clone()), quick_play: quick, social_mod: Some(app.social_mod_on()) };
     app.spawn(async move {
         let res = launch::run_instance_with(&p, &h, &name, false, &user, opts).await;
         Msg::Apply(Box::new(move |a: &mut App| finished(a, name, res, out)))

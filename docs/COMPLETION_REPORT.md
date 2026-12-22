@@ -133,7 +133,14 @@ outside the code (deploying the backend, publishing a release).
   title screen); Minecraft 26.1–26.3 have no build yet; the Windows console change was compiled, not run on Windows.
 
 ## 1.0.0
-First stable release: everything below (0.11.1 work) plus the source published on GitHub.
+First stable release: everything below (0.11.1 work) plus the source published on GitHub, and:
+- Microsoft sign-in works out of the box: STClient's Azure app, approved by Microsoft for Minecraft,
+  is built in as the default client ID (Settings → Advanced can still override it).
+- The Social mod is off while no STClient account is signed in.
+- Separate Social mod builds for 26.2 and 26.3 (26.3 moved RenderPipeline to com.mojang.renderpearl;
+  the shared 26.2-26.3 jar crashed 26.3 on the title screen). Every 26.x jar is now checked against
+  every Minecraft release in its range (classes, methods, fields, mixin targets).
+- The Social mod list is cached per launcher version.
 
 ## 0.11.1: smaller title-screen button, 32-character usernames
 - The Social mod's title-screen button is now a small square logo button in the row of vanilla's
@@ -173,8 +180,8 @@ First stable release: everything below (0.11.1 work) plus the source published o
   the update check currently reports "no release has been published".
 - **Minecraft launching** was not re-tested in this round (the launch code is unchanged from 0.2 apart from
   the offline fallback).
-- **Microsoft sign-in** needs a client ID in `config.json` (`ms_client_id`) or `STCLIENT_MS_CLIENT_ID`, as in
-  0.2; there is no built-in default.
+- **Microsoft sign-in** uses STClient's own approved Azure app (`3977b794-a71a-42d9-9fa5-8628865e3bb9`)
+  since 1.0.0; `ms_client_id` in `config.json` or `STCLIENT_MS_CLIENT_ID` still override it.
 - **Minecraftia** is not bundled (third-party font); users import it once or install it system-wide.
 
 ## Deploying

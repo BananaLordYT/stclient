@@ -27,7 +27,8 @@ const RANGES: &[(&str, &str, &str)] = &[
     ("1.21.6", "1.21.8", "1.21.6-1.21.8"),
     ("1.21.9", "1.21.11", "1.21.9-1.21.11"),
     ("26.1", "26.1.99", "26.1"),
-    ("26.2", "26.3.99", "26.2-26.3"),
+    ("26.2", "26.2.99", "26.2"),
+    ("26.3", "26.3.99", "26.3"),
     ("26.4", "26.4.99", "26.4"),
 ];
 
@@ -168,7 +169,8 @@ mod tests {
         assert_eq!(label_for("1.21.5"), Some("1.21.5"));
         assert_eq!(label_for("1.21.10"), Some("1.21.9-1.21.11"));
         assert_eq!(label_for("26.4.1"), Some("26.4"));
-        assert_eq!(label_for("26.3"), Some("26.2-26.3"));
+        assert_eq!(label_for("26.3"), Some("26.3"));
+        assert_eq!(label_for("26.2"), Some("26.2"));
         assert_eq!(label_for("26.1.2"), Some("26.1"));
         assert_eq!(label_for("26.5"), None);
         assert_eq!(label_for("25w14a"), None);

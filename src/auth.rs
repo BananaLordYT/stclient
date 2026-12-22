@@ -63,12 +63,16 @@ fn save(p: &Paths, s: &Store) -> Result<()> {
     Ok(())
 }
 
-/// Azure app (client) id: env STCLIENT_MS_CLIENT_ID, or {"ms_client_id": "..."} in config.json.
+/// STClient's own Azure app, approved by Microsoft/Mojang for Minecraft sign-in. A public client id
+/// (device-code flow, no client secret), so it is safe to ship in the code.
+pub const DEFAULT_MS_CLIENT_ID: &str = "3977b794-a71a-42d9-9fa5-8628865e3bb9";
+
+/// Azure app (client) id: env STCLIENT_MS_CLIENT_ID, {"ms_client_id": "..."} in config.json, or STClient's own.
 fn client_id(p: &Paths) -> Result<String> {
     if let Ok(v) = std::env::var("STCLIENT_MS_CLIENT_ID") { if !v.is_empty() { return Ok(v); } }
     let cfg: Option<Value> = std::fs::read(p.root.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    if let Some(id) = cfg.as_ref().and_then(|c| c["ms_client_id"].as_str()).filter(|s| !s.is_empty()) { return Ok(id.to_string()); }
-    bail!("no Microsoft client id set: export STCLIENT_MS_CLIENT_ID or put {{\"ms_client_id\": \"...\"}} in {}", p.root.join("config.json").display())
+    if let Some(id) = cfg.as_ref().and_then(|c| c["ms_client_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()) { return Ok(id.to_string()); }
+    Ok(DEFAULT_MS_CLIENT_ID.to_string())
 }
 
 async fn token_request(http: &reqwest::Client, params: &[(&str, &str)]) -> Result<Value> {
@@ -379,4 +383,24 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
     st.accounts.retain(|x| x.uuid != a.uuid);
     if st.active.as_deref() == Some(a.uuid.as_str()) { st.active = st.accounts.first().map(|x| x.uuid.clone()); }
     save(paths, &st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn microsoft_sign_in_works_without_any_setup() {
+        if std::env::var("STCLIENT_MS_CLIENT_ID").is_ok_and(|v| !v.is_empty()) { return; }
+        let root = std::env::temp_dir().join(format!("stclient-msid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let p = Paths { root: root.clone() };
+        assert_eq!(client_id(&p).unwrap(), DEFAULT_MS_CLIENT_ID, "fresh install: STClient's own app");
+        std::fs::write(root.join("config.json"), r#"{"ms_client_id": "  "}"#).unwrap();
+        assert_eq!(client_id(&p).unwrap(), DEFAULT_MS_CLIENT_ID, "a blank setting means the default");
+        std::fs::write(root.join("config.json"), r#"{"ms_client_id": "my-own-app"}"#).unwrap();
+        assert_eq!(client_id(&p).unwrap(), "my-own-app", "Settings → Advanced still overrides it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

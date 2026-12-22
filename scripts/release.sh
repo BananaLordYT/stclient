@@ -37,6 +37,8 @@ echo "== STClient Social mod (every Minecraft version group)"
 # start clean: old jars left in a build folder (an older mod version, a renamed module) must never ship
 rm -rf mod/dist mod/versions/*/build/libs "$DIST"; mkdir -p "$DIST"
 (cd mod && ./gradlew -q :core:selfTest dist)
+# every 26.x jar against every Minecraft release in its range (classes, methods, fields, mixin targets)
+python3 mod/test-backend/refcheck.py
 MOD_VERSION="$(sed -n 's/^mod_version=//p' mod/gradle.properties)"
 MOD_JARS=()
 MOD_ARGS=()
@@ -51,7 +53,7 @@ for j in mod/dist/stclient-social-mc*.jar; do
   MOD_JARS+=("$DIST/$name")
   MOD_ARGS+=("mod:$label:$DIST/$name")
 done
-[ "${#MOD_JARS[@]}" -ge 16 ] || { echo "expected 16 Social mod jars, got ${#MOD_JARS[@]}"; exit 1; }
+[ "${#MOD_JARS[@]}" -ge 17 ] || { echo "expected 17 Social mod jars, got ${#MOD_JARS[@]}"; exit 1; }
 
 echo "== Linux build"
 cargo build --release --features gui --bins

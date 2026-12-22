@@ -14,9 +14,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(Hud.class)
 public abstract class GuiMixin {
     @Inject(method = "extractRenderState", at = @At("TAIL"))
-    private void stclient$render(GuiGraphicsExtractor g, CallbackInfo ci) {
+    private void stclient$render(GuiGraphicsExtractor g, CallbackInfo ci) { if (dev.stclient.social.Social.broken) return; try {
         Minecraft mc = Minecraft.getInstance();
         if (mc.gui.screen() != null || ((Hud) (Object) this).isHidden()) return;
         Overlay.render(new McGfx(g), g.guiWidth(), g.guiHeight(), false);
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 }

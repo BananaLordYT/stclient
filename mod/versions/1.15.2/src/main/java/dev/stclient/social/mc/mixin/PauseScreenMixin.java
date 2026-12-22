@@ -23,7 +23,7 @@ public abstract class PauseScreenMixin extends Screen {
     protected PauseScreenMixin(Component title) { super(title); }
 
     @Inject(method = "init", at = @At("TAIL"))
-    private void stclient$init(CallbackInfo ci) {
+    private void stclient$init(CallbackInfo ci) { if (dev.stclient.social.Social.broken) return; try {
         stclient$button = null;
         AbstractWidget back = null;
         for (GuiEventListener l : children()) {
@@ -33,15 +33,15 @@ public abstract class PauseScreenMixin extends Screen {
         Screen self = this;
         stclient$button = new Button(back.x - 24, back.y, 20, 20, "", b -> minecraft.setScreen(new McScreen(self, null)));
         addButton(stclient$button);
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 
     @Inject(method = "render", at = @At("TAIL"))
-    private void stclient$render(int mx, int my, float delta, CallbackInfo ci) {
+    private void stclient$render(int mx, int my, float delta, CallbackInfo ci) { if (dev.stclient.social.Social.broken) return; try {
         Button b = stclient$button;
         if (b == null) return;
         McGfx gfx = new McGfx();
         gfx.logo(b.x + 2, b.y + 2, 16);
         Overlay.badge(gfx, b.x, b.y, b.getWidth());
         if ((mx >= b.x && my >= b.y && mx < b.x + b.getWidth() && my < b.y + 20)) renderTooltip(Overlay.tooltip(), mx, my);
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 }

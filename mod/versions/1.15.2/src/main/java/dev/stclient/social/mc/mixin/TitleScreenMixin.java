@@ -22,7 +22,7 @@ public abstract class TitleScreenMixin extends Screen {
     protected TitleScreenMixin(Component title) { super(title); }
 
     @Inject(method = "init", at = @At("TAIL"))
-    private void stclient$init(CallbackInfo ci) {
+    private void stclient$init(CallbackInfo ci) { if (dev.stclient.social.Social.broken) return; try {
         stclient$button = null;
         int[] r = Title.place(children(), width);
         if (r == null) return;
@@ -31,10 +31,10 @@ public abstract class TitleScreenMixin extends Screen {
         addButton(stclient$button);
         Title.button = stclient$button;
         Title.buttonH = r[3];
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 
     @Inject(method = "render", at = @At("TAIL"))
-    private void stclient$render(int mx, int my, float delta, CallbackInfo ci) {
+    private void stclient$render(int mx, int my, float delta, CallbackInfo ci) { if (dev.stclient.social.Social.broken) return; try {
         McGfx gfx = new McGfx();
         Button b = stclient$button;
         if (b != null && b.visible) {
@@ -44,11 +44,11 @@ public abstract class TitleScreenMixin extends Screen {
             if ((mx >= b.x && my >= b.y && mx < b.x + b.getWidth() && my < b.y + Title.buttonH)) renderTooltip(Overlay.tooltip(), mx, my);
         }
         Overlay.render(gfx, width, height, true);
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
-    private void stclient$click(double x, double y, int button, CallbackInfoReturnable<Boolean> cir) {
+    private void stclient$click(double x, double y, int button, CallbackInfoReturnable<Boolean> cir) { if (dev.stclient.social.Social.broken) return; try {
         String chat = Overlay.click(x, y);
         if (chat != null) { minecraft.setScreen(new McScreen(this, chat)); cir.setReturnValue(true); }
-    }
+    } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 }

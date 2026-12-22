@@ -400,7 +400,11 @@ fn load_cfg(app: &mut App) -> Value {
 pub fn social_mod_toggle(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     ui.label(RichText::new("STClient Social mod (in Minecraft)").strong());
-    if ui.checkbox(&mut app.settings.social_mod, "Add the STClient Social mod to Fabric and Quilt instances").changed() { app.save_settings(); }
+    if app.me.is_none() {
+        // signed out: the mod is off (and taken out at the next start); the saved choice comes back after signing in
+        ui.add_enabled(false, egui::Checkbox::new(&mut false, "Add the STClient Social mod to Fabric and Quilt instances"));
+        ui.label(RichText::new("Off while you're not signed in to STClient. Sign in under Settings → Accounts to use it.").small().color(p.warn));
+    } else if ui.checkbox(&mut app.settings.social_mod, "Add the STClient Social mod to Fabric and Quilt instances").changed() { app.save_settings(); }
     ui.label(RichText::new("Chat with friends, see who is online and get message pop-ups without leaving the game, signed in through the launcher. Checked and added every time a Fabric or Quilt instance starts (Minecraft 1.14.4 – 26.4); it is not listed with the instance's mods. Turn off to remove it again at the next start.").small().color(p.weak));
 }
 
@@ -420,7 +424,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     widgets::card(&p).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Grid::new("adv").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            ui.label("Microsoft client ID"); ui.add(egui::TextEdit::singleline(&mut app.set.ms_id).hint_text("default").desired_width(320.0)); ui.end_row();
+            ui.label("Microsoft client ID"); ui.add(egui::TextEdit::singleline(&mut app.set.ms_id).hint_text(format!("default: {}", stclient::auth::DEFAULT_MS_CLIENT_ID)).desired_width(320.0)); ui.end_row();
             ui.label("Update repository"); ui.add(egui::TextEdit::singleline(&mut app.set.update_repo).hint_text(updater::DEFAULT_REPO).desired_width(320.0)); ui.end_row();
         });
         if widgets::primary(ui, &p, "Save").clicked() {

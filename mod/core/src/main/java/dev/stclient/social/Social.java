@@ -34,6 +34,18 @@ public final class Social {
         return instance;
     }
     public static void log(String s) { System.out.println("[STClient Social] " + s); }
+    /** Set after an error in the in-game parts: they stop drawing and reacting, the game keeps running. */
+    public static volatile boolean broken;
+    /** Called by every Minecraft hook when something fails (also a missing class or method in this game version). */
+    public static void failed(Throwable t) {
+        // the self-test must fail loudly instead of carrying on without the mod
+        String st = System.getProperty("stclient.social.selftest");
+        if (st != null && !st.isEmpty()) throw new RuntimeException(t);
+        if (broken) return;
+        broken = true;
+        log("turned off for this game session after an error: " + t);
+        t.printStackTrace();
+    }
 
     public final Config config;
     public final Api api = new Api();

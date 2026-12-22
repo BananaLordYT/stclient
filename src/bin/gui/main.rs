@@ -514,6 +514,9 @@ impl App {
         });
     }
 
+    /// The Social mod goes into games only when it is switched on and an STClient account is signed in.
+    pub fn social_mod_on(&self) -> bool { self.settings.social_mod && self.me.is_some() }
+
     pub fn set_me(&mut self, me: Option<Value>) {
         if let Some(m) = &me { self.log(format!("STClient account: {}", s(m, "username"))); }
         let signed = me.is_some();
