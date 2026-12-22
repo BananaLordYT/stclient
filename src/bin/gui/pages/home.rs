@@ -136,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if recent.is_empty() { ui.label(RichText::new("Nothing here yet.").color(p.weak)); }
             for inst in recent.iter().take(5) {
                 let selected = app.settings.selected_instance.as_deref() == Some(&inst.name);
-                let r = widgets::card(&p).inner_margin(8.0).fill(if selected { p.primary.gamma_multiply(0.1) } else { p.card }).show(ui, |ui| {
+                let r = widgets::click_frame(ui, widgets::card(&p).inner_margin(8.0).fill(if selected { p.primary.gamma_multiply(0.1) } else { p.card }), |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         super::instances::icon(app, ui, inst, 34.0);
@@ -149,7 +149,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             if ui.add_enabled(app.playing.is_none(), egui::Button::new("▶")).on_hover_text("Play").clicked() { super::instances::launch(app, inst.name.clone()); }
                         });
                     });
-                }).response.interact(egui::Sense::click());
+                }).response;
                 if r.clicked() { app.settings.selected_instance = Some(inst.name.clone()); app.save_settings(); }
                 ui.add_space(4.0);
             }

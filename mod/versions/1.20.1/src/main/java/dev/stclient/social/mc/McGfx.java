@@ -1,0 +1,65 @@
+package dev.stclient.social.mc;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import dev.stclient.social.ui.Gfx;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.ResourceLocation;
+
+/** Gfx for 1.20-1.20.1. */
+public final class McGfx implements Gfx {
+    private static final Map<String, ResourceLocation> images = new java.util.LinkedHashMap<>();
+    private static final Map<String, int[]> sizes = new HashMap<>();
+    private static int next;
+
+    final GuiGraphics g;
+    private final Font font;
+
+    public McGfx(GuiGraphics g) { this.g = g; this.font = Minecraft.getInstance().font; }
+
+    @Override public void fill(int x1, int y1, int x2, int y2, int argb) { if (x2 > x1 && y2 > y1) g.fill(x1, y1, x2, y2, argb); }
+    @Override public int text(String s, int x, int y, int argb, boolean shadow) { g.drawString(font, s, x, y, argb, shadow); return x + font.width(s); }
+    @Override public int width(String s) { return font.width(s); }
+    @Override public void clip(int x1, int y1, int x2, int y2) { g.enableScissor(x1, y1, Math.max(x1, x2), Math.max(y1, y2)); }
+    @Override public void unclip() { g.disableScissor(); }
+    @Override public void logo(int x, int y, int size) { image("logo", dev.stclient.social.ui.Ui.logoPng(), x, y, size, size); }
+
+    @Override
+    public boolean image(String key, byte[] png, int x, int y, int w, int h) {
+        ResourceLocation id = images.get(key);
+        if (id == null && !images.containsKey(key)) {
+            try {
+                NativeImage img = NativeImage.read(png);
+                id = new ResourceLocation("stclient_social", "dynamic/avatar_" + (next++));
+                Minecraft.getInstance().getTextureManager().register(id, new DynamicTexture(img));
+                sizes.put(key, new int[]{img.getWidth(), img.getHeight()});
+            } catch (Exception e) {
+                id = null; // not a picture Minecraft can show: draw the initial instead
+            }
+            images.put(key, id);
+            trim();
+        }
+        if (id == null) return false;
+        int[] s = sizes.get(key);
+        RenderSystem.enableBlend();
+        g.blit(id, x, y, w, h, 0, 0, s[0], s[1], s[0], s[1]);
+        RenderSystem.disableBlend();
+        return true;
+    }
+
+    /** Keeps at most 96 pictures in video memory. */
+    private static void trim() {
+        if (images.size() <= 96) return;
+        String oldest = null;
+        for (String k : images.keySet()) if (!k.equals("logo")) { oldest = k; break; }
+        if (oldest == null) return;
+        ResourceLocation id = images.remove(oldest);
+        sizes.remove(oldest);
+        if (id != null) Minecraft.getInstance().getTextureManager().release(id);
+    }
+}

@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use stclient::{auth, skin, updater};
 use widgets::ToastKind;
 
-#[derive(PartialEq, Clone, Copy, Default)]
-pub enum Tab { #[default] Appearance, Accounts, Java, Discord, Updates, Advanced, Log }
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
+pub enum Tab { #[default] Appearance, Accounts, Java, SharedStorage, Discord, Updates, Advanced, Log }
 
 #[derive(Default)]
 pub struct State {
@@ -30,17 +30,19 @@ pub struct State {
     pub java_list: Option<Vec<(std::path::PathBuf, u32, bool)>>,
     pub java_scanning: bool,
     pub java_downloading: std::collections::HashSet<u32>,
+    pub storage: super::storage::State,
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    let tabs = [(Tab::Appearance, "Appearance".to_string()), (Tab::Accounts, "Accounts".into()), (Tab::Java, "Java".into()), (Tab::Discord, "Discord".into()), (Tab::Updates, "Updates".into()), (Tab::Advanced, "Advanced".into()), (Tab::Log, "Log".into())];
+    let tabs = [(Tab::Appearance, "Appearance".to_string()), (Tab::Accounts, "Accounts".into()), (Tab::Java, "Java".into()), (Tab::SharedStorage, "Shared Storage".into()), (Tab::Discord, "Discord".into()), (Tab::Updates, "Updates".into()), (Tab::Advanced, "Advanced".into()), (Tab::Log, "Log".into())];
     if let Some(t) = app.section_tabs(ui, "settings", app.set.tab, &tabs) { app.set.tab = t; }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.set_max_width(720.0);
+        ui.set_max_width(ui.available_width().min(720.0));
         match app.set.tab {
             Tab::Appearance => appearance(app, ui),
             Tab::Accounts => accounts(app, ui),
             Tab::Java => java_tab(app, ui),
+            Tab::SharedStorage => super::storage::tab(app, ui),
             Tab::Discord => discord_tab(app, ui),
             Tab::Updates => updates(app, ui),
             Tab::Advanced => advanced(app, ui),
@@ -130,7 +132,7 @@ pub fn stclient_form(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     egui::Grid::new("stc-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label("Username");
-        ui.add(egui::TextEdit::singleline(&mut app.set.user).char_limit(20).desired_width(240.0));
+        ui.add(egui::TextEdit::singleline(&mut app.set.user).char_limit(32).desired_width(240.0));
         ui.end_row();
         ui.label("Password");
         let r = ui.add(egui::TextEdit::singleline(&mut app.set.pass).password(true).desired_width(240.0));
@@ -142,11 +144,11 @@ pub fn stclient_form(app: &mut App, ui: &mut egui::Ui) {
         }
         let _ = r;
     });
-    let user_ok = app.set.user.len() >= 3 && app.set.user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let user_ok = (3..=32).contains(&app.set.user.len()) && app.set.user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let pass_ok = app.set.pass.len() >= if app.set.register { 8 } else { 1 };
     let same = !app.set.register || app.set.pass == app.set.pass2;
     if app.set.register {
-        if !app.set.user.is_empty() && !user_ok { ui.label(RichText::new("3–20 letters, numbers or _").small().color(p.warn)); }
+        if !app.set.user.is_empty() && !user_ok { ui.label(RichText::new("3–32 letters, numbers or _").small().color(p.warn)); }
         if !app.set.pass.is_empty() && app.set.pass.len() < 8 { ui.label(RichText::new("At least 8 characters").small().color(p.warn)); }
         if !same && !app.set.pass2.is_empty() { ui.label(RichText::new("Passwords do not match").small().color(p.warn)); }
     }
@@ -215,7 +217,7 @@ pub fn cancel_microsoft_login(app: &mut App) {
 pub fn microsoft_login_pending(app: &mut App, ui: &mut egui::Ui) {
     if !app.set.ms_busy { return; }
     let url = auth::LOGIN_URL.lock().unwrap().clone();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spinner();
         if ui.button("Cancel").clicked() { cancel_microsoft_login(app); }
         if let Some(u) = url {
@@ -263,7 +265,7 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if widgets::primary_if(ui, &p, if app.set.ms_busy { "Waiting for the browser…" } else { "Add Microsoft account" }, !app.set.ms_busy).clicked() { microsoft_login(app); }
             ui.add(egui::TextEdit::singleline(&mut app.set.local_name).hint_text("local name").char_limit(16).desired_width(140.0));
             if ui.add_enabled(app.set.local_name.trim().len() >= 3, egui::Button::new("Add local account")).clicked() { add_local(app); }
@@ -394,8 +396,21 @@ fn load_cfg(app: &mut App) -> Value {
     std::fs::read(app.paths.root.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}))
 }
 
+/// The STClient Social mod setting (shown in Settings → Advanced and on the Social page).
+pub fn social_mod_toggle(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.p;
+    ui.label(RichText::new("STClient Social mod (in Minecraft)").strong());
+    if ui.checkbox(&mut app.settings.social_mod, "Add the STClient Social mod to Fabric and Quilt instances").changed() { app.save_settings(); }
+    ui.label(RichText::new("Chat with friends, see who is online and get message pop-ups without leaving the game, signed in through the launcher. Checked and added every time a Fabric or Quilt instance starts (Minecraft 1.14.4 – 26.4); it is not listed with the instance's mods. Turn off to remove it again at the next start.").small().color(p.weak));
+}
+
 fn advanced(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
+    widgets::card(&p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        social_mod_toggle(app, ui);
+    });
+    ui.add_space(8.0);
     if !app.set.cfg_loaded {
         let c = load_cfg(app);
         app.set.ms_id = c["ms_client_id"].as_str().unwrap_or("").into();

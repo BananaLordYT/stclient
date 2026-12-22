@@ -6,8 +6,10 @@ pub mod likes;
 pub mod home;
 pub mod instances;
 pub mod library;
+pub mod migrate;
 pub mod settings;
 pub mod social;
+pub mod storage;
 pub mod terms;
 
 use eframe::egui::{self, RichText};

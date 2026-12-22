@@ -91,6 +91,12 @@ fn dir(paths: &Paths) -> PathBuf { paths.root.join("updates") }
 fn staged_path(paths: &Paths) -> PathBuf { dir(paths).join("staged.json") }
 fn applied_path(paths: &Paths) -> PathBuf { dir(paths).join("applied.json") }
 
+/// The GitHub repository releases come from.
+pub fn repo_of(paths: &Paths) -> String { repo(paths) }
+
+/// SHA-256 of a file, lowercase hex.
+pub fn sha256_of(p: &Path) -> Result<String> { sha256_file(p) }
+
 fn repo(paths: &Paths) -> String {
     std::fs::read(paths.root.join("config.json")).ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -211,6 +217,23 @@ pub fn system_package() -> bool {
         Err(_) => true,
     }
 }
+
+/// Windows: keeps the version in Settings > Apps current after the launcher updated itself.
+/// Only touches the entry the STClient installer created (per user), never creates one.
+#[cfg(windows)]
+pub fn sync_windows_uninstall_entry() {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\STClient";
+    let version = env!("CARGO_PKG_VERSION");
+    let reg = |args: &[&str]| std::process::Command::new("reg").args(args).creation_flags(NO_WINDOW).output();
+    let Ok(out) = reg(&["query", KEY, "/v", "DisplayVersion"]) else { return };
+    if !out.status.success() { return; } // not installed with the installer (portable .exe)
+    if String::from_utf8_lossy(&out.stdout).split_whitespace().last() == Some(version) { return; }
+    let _ = reg(&["add", KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"]);
+}
+#[cfg(not(windows))]
+pub fn sync_windows_uninstall_entry() {}
 
 fn backup_of(target: &Path) -> PathBuf {
     let mut s = target.as_os_str().to_owned();

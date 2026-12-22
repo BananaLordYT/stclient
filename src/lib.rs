@@ -13,11 +13,15 @@ pub mod launch;
 pub mod library;
 pub mod loader;
 pub mod manifest;
+pub mod migrate;
 pub mod mods;
+pub mod mrpack;
 pub mod paths;
 pub mod progress;
 pub mod realtime;
 pub mod recent;
+pub mod shared;
+pub mod social_mod;
 pub mod crash;
 pub mod backup;
 pub mod skin;
@@ -31,4 +35,16 @@ pub fn http_client() -> anyhow::Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .build()?)
+}
+
+/// Starts a console program (Java) without a terminal window popping up on Windows.
+/// Its output can still be read through pipes. Does nothing on other systems.
+pub fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }

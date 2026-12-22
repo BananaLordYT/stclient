@@ -39,6 +39,8 @@ pub struct Settings {
     pub discord_show_server: bool,
     /// Version (date) of the Terms of Service + Privacy Policy the user accepted; empty = not yet.
     pub terms_accepted: String,
+    /// Add the STClient Social mod (in-game friends and chat) to Fabric and Quilt instances.
+    pub social_mod: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             discord_show_name: true,
             discord_show_server: true,
             terms_accepted: String::new(),
+            social_mod: true,
         }
     }
 }

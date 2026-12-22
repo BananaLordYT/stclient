@@ -5,7 +5,7 @@ use serde_json::Value;
 use stclient::{instance::Instance, library, mods::{self, Kind, Project, Source}};
 use widgets::ToastKind;
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
 pub enum Tab { #[default] Mods, ResourcePacks, Shaders, Community }
 
 #[derive(Default)]
@@ -88,6 +88,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let r = ui.add(egui::TextEdit::singleline(&mut app.content.query).hint_text(format!("🔍 Search {}", kind_of(app.content.tab).label().to_lowercase())).desired_width(260.0));
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { app.content.dirty = true; }
         let src_label = app.content.source.map(|s| s.label()).unwrap_or("Both");
+        widgets::fit(ui, widgets::combo_w(ui));
         egui::ComboBox::from_id_salt("src").selected_text(src_label).show_ui(ui, |ui| {
             let before = app.content.source;
             ui.selectable_value(&mut app.content.source, None, "Both");
@@ -95,19 +96,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if before != app.content.source { app.content.dirty = true; }
         });
         let cat = app.content.category.clone().map(|c| super::cap(&c.replace('-', " "))).unwrap_or_else(|| "All categories".into());
+        widgets::fit(ui, widgets::combo_w(ui));
         egui::ComboBox::from_id_salt("cat").selected_text(cat).height(320.0).show_ui(ui, |ui| {
             let before = app.content.category.clone();
             ui.selectable_value(&mut app.content.category, None, "All categories");
             for c in mods::categories(kind_of(app.content.tab)) { ui.selectable_value(&mut app.content.category, Some(c.to_string()), super::cap(&c.replace('-', " "))); }
             if before != app.content.category { app.content.dirty = true; }
         });
+        widgets::fit(ui, 70.0 + widgets::combo_w(ui));
         ui.label("Install to");
         let names: Vec<String> = app.instances.iter().map(|i| i.name.clone()).collect();
         let cur = inst.as_ref().map(|i| i.name.clone()).unwrap_or_else(|| "no instance".into());
         egui::ComboBox::from_id_salt("target").selected_text(&cur).show_ui(ui, |ui| {
             for n in names { if ui.selectable_label(cur == n, &n).clicked() { app.content.target = Some(n); app.content.dirty = true; } }
         });
+        widgets::fit(ui, 140.0);
         ui.checkbox(&mut app.content.hide_incompatible, "only compatible");
+        widgets::fit(ui, 80.0);
         if widgets::primary(ui, &p, "Search").clicked() { app.content.dirty = true; }
     });
     if let Some(i) = &inst {
@@ -120,7 +125,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for w in app.content.warnings.clone() { ui.label(RichText::new(format!("⚠ {w}")).small().color(p.warn)); }
     if (app.content.dirty || !app.content.started) && !app.content.searching { app.content.started = true; search(app, false); }
     ui.add_space(6.0);
-
     let detail_open = app.content.detail.is_some();
     if detail_open {
         egui::SidePanel::right("content-detail").resizable(true).default_width(340.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, ..Default::default() }))
@@ -153,7 +157,7 @@ fn installed_in(inst: Option<&Instance>, pr: &Project) -> bool {
 fn result_row(app: &mut App, ui: &mut egui::Ui, pr: &Project, compat: Option<bool>, inst: Option<&Instance>) {
     let p = app.p;
     let selected = app.content.detail.as_ref().map_or(false, |d| d.id == pr.id);
-    let resp = widgets::card(&p).inner_margin(10.0).fill(if selected { p.card_hover } else { p.card }).show(ui, |ui| {
+    let resp = widgets::click_frame(ui, widgets::card(&p).inner_margin(10.0).fill(if selected { p.card_hover } else { p.card }), |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let tex = pr.icon_url.clone().and_then(|u| app.url_image(&u));
@@ -161,27 +165,8 @@ fn result_row(app: &mut App, ui: &mut egui::Ui, pr: &Project, compat: Option<boo
                 Some(t) => { ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(52.0, 52.0)).rounding(8.0)); }
                 None => widgets::skeleton(ui, &p, egui::vec2(52.0, 52.0)),
             }
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 120.0).max(200.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&pr.title).strong().size(15.5));
-                    ui.label(RichText::new(format!("by {}", pr.author)).small().color(p.weak));
-                    ui.label(RichText::new(pr.source.label()).small().color(p.secondary));
-                });
-                let d: String = pr.description.chars().take(160).collect();
-                ui.add(egui::Label::new(RichText::new(d).color(p.weak)).truncate());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("⬇ {}", mods::fmt_count(pr.downloads))).small().color(p.weak));
-                    for c in pr.categories.iter().take(4) { ui.label(RichText::new(c.replace('-', " ")).small().background_color(p.card_hover)); }
-                    match compat {
-                        Some(true) => { ui.label(RichText::new("✔ compatible").small().color(p.ok)); }
-                        Some(false) => { ui.label(RichText::new("✖ not for this version/loader").small().color(p.danger)); }
-                        None => {}
-                    }
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let key = format!("{:?}:{}", pr.source, pr.id);
+            let key = format!("{:?}:{}", pr.source, pr.id);
+            widgets::row_with_actions(ui, egui::Align::Center, |ui| {
                 if installed_in(inst, pr) { ui.label(RichText::new("Installed").color(p.ok)); }
                 else if app.content.installing.contains(&key) { ui.spinner(); }
                 else {
@@ -190,9 +175,30 @@ fn result_row(app: &mut App, ui: &mut egui::Ui, pr: &Project, compat: Option<boo
                     let r = if no_loader { r.on_hover_text("This instance has no mod loader") } else { r };
                     if r.clicked() { install(app, pr.clone()); }
                 }
+            }, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    widgets::trunc(ui, RichText::new(&pr.title).strong().size(15.5));
+                    widgets::trunc(ui, RichText::new(format!("by {} · {}", pr.author, pr.source.label())).small().color(p.weak));
+                    let d: String = pr.description.chars().take(160).collect();
+                    widgets::trunc(ui, RichText::new(d).color(p.weak));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("⬇ {}", mods::fmt_count(pr.downloads))).small().color(p.weak));
+                        match compat {
+                            Some(true) => { ui.label(RichText::new("✔ compatible").small().color(p.ok)); }
+                            Some(false) => { ui.label(RichText::new("✖ not for this version/loader").small().color(p.danger)); }
+                            None => {}
+                        }
+                        // categories only while there is room for them
+                        for c in pr.categories.iter().take(4) {
+                            if ui.available_width() < 90.0 { break; }
+                            ui.label(RichText::new(c.replace('-', " ")).small().background_color(p.card_hover));
+                        }
+                    });
+                });
             });
         });
-    }).response.interact(egui::Sense::click());
+    }).response;
     if resp.clicked() { app.content.detail = Some(pr.clone()); }
 }
 
@@ -201,11 +207,14 @@ fn detail_panel(app: &mut App, ui: &mut egui::Ui, inst: Option<&Instance>) {
     let Some(pr) = app.content.detail.clone() else { return };
     ui.horizontal(|ui| {
         if let Some(t) = pr.icon_url.clone().and_then(|u| app.url_image(&u)) { ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(64.0, 64.0)).rounding(10.0)); }
-        ui.vertical(|ui| {
-            ui.label(RichText::new(&pr.title).strong().size(18.0));
-            ui.label(RichText::new(format!("by {} · {}", pr.author, pr.source.label())).color(p.weak));
+        widgets::row_with_actions(ui, egui::Align::Min, |ui| {
+            if ui.button("✖").on_hover_text("Close").clicked() { app.content.detail = None; }
+        }, |ui| {
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(&pr.title).strong().size(18.0)).wrap());
+                widgets::trunc(ui, RichText::new(format!("by {} · {}", pr.author, pr.source.label())).color(p.weak));
+            });
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| { if ui.button("✖").clicked() { app.content.detail = None; } });
     });
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("detail-scroll").show(ui, |ui| {

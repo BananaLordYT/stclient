@@ -4,10 +4,10 @@ use eframe::egui::{self, RichText};
 use stclient::{backup, importer, instance::Instance, loader::{self, LoaderKind}, mods};
 use widgets::ToastKind;
 
-#[derive(PartialEq, Clone, Default)]
-pub enum View { #[default] List, Details(String), Create, Import }
+#[derive(PartialEq, Clone, Default, Debug)]
+pub enum View { #[default] List, Details(String), Create, Import, /** Copy to New Version wizard for this instance */ Migrate(String) }
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
 pub enum DetailTab { #[default] Overview, Mods, ResourcePacks, Shaders, Worlds, Backups, Settings }
 
 #[derive(Default)]
@@ -86,6 +86,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         View::Details(n) => details(app, ui, &n),
         View::Create => create(app, ui),
         View::Import => import(app, ui),
+        View::Migrate(n) => super::migrate::show(app, ui, &n),
     }
     dialogs(app, ui.ctx());
 }
@@ -194,6 +195,7 @@ fn menu_entries(app: &mut App, ui: &mut egui::Ui, inst: &Instance) {
         app.run("Duplicate", async move { tokio::task::spawn_blocking(move || Instance::duplicate(&p, &n2, &d2)).await? }, move |a, _| { a.refresh(); a.toast(ToastKind::Success, format!("Created '{dst}'")); });
         ui.close_menu();
     }
+    if ui.button("⇪  Copy to New Version").on_hover_text("A separate copy for another Minecraft version or loader, with mods updated from Modrinth").clicked() { super::migrate::open(app, &n); ui.close_menu(); }
     if ui.button("📦  Export as ZIP").clicked() { export(app, &n); ui.close_menu(); }
     if ui.button("💾  Back up now").clicked() { make_backup(app, &n, String::new()); ui.close_menu(); }
     if ui.button("🖼  Change banner").clicked() { change_banner(app, &n); ui.close_menu(); }
@@ -233,7 +235,7 @@ fn change_banner(app: &mut App, name: &str) {
     }
 }
 
-fn open_details(app: &mut App, name: &str) {
+pub fn open_details(app: &mut App, name: &str) {
     if let Some(i) = app.instances.iter().find(|i| i.name == name) {
         app.inst.ram = i.max_ram_mb;
         app.inst.java = i.java_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
@@ -292,13 +294,17 @@ fn details(app: &mut App, ui: &mut egui::Ui, name: &str) {
     });
 }
 
-fn count_dir(p: &std::path::Path) -> usize { std::fs::read_dir(p).map(|r| r.flatten().count()).unwrap_or(0) }
+/// Entries in a folder; the STClient Social mod (added by the launcher at launch) is not counted.
+fn count_dir(p: &std::path::Path) -> usize {
+    std::fs::read_dir(p).map(|r| r.flatten().filter(|e| !e.file_name().to_str().is_some_and(stclient::social_mod::is_ours)).count()).unwrap_or(0)
+}
 
 fn overview(app: &mut App, ui: &mut egui::Ui, inst: &Instance) {
     let p = app.p;
     let g = inst.game_dir(&app.paths);
     ui.horizontal_wrapped(|ui| {
         for (label, n) in [("Mods", count_dir(&g.join("mods"))), ("Resource packs", count_dir(&g.join("resourcepacks"))), ("Shaders", count_dir(&g.join("shaderpacks"))), ("Worlds", count_dir(&g.join("saves"))), ("Screenshots", count_dir(&g.join("screenshots")))] {
+            widgets::fit(ui, 150.0);
             widgets::card(&p).inner_margin(12.0).show(ui, |ui| {
                 ui.set_min_width(110.0);
                 ui.vertical(|ui| {
@@ -318,9 +324,15 @@ fn overview(app: &mut App, ui: &mut egui::Ui, inst: &Instance) {
             ui.label(RichText::new("Memory").color(p.weak)); ui.label(format!("{} MB", inst.max_ram_mb)); ui.end_row();
             if let Some(f) = &inst.imported_from { ui.label(RichText::new("Imported from").color(p.weak)); ui.label(f); ui.end_row(); }
             if inst.library_id.is_some() { ui.label(RichText::new("Source").color(p.weak)); ui.label("Community Library"); ui.end_row(); }
+        });
+        // the folder path can be long: its own row, cut with "…" (full path on hover)
+        ui.horizontal(|ui| {
             ui.label(RichText::new("Folder").color(p.weak));
-            if ui.link(g.display().to_string()).clicked() { super::open_folder(&g); }
-            ui.end_row();
+            ui.add_space(14.0);
+            let path = g.display().to_string();
+            let r = ui.add(egui::Label::new(RichText::new(&path).color(p.primary)).truncate().sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&path);
+            if r.clicked() { super::open_folder(&g); }
         });
     });
     ui.add_space(8.0);
@@ -506,7 +518,7 @@ fn create(app: &mut App, ui: &mut egui::Ui) {
     super::header(ui, &p, "New instance", "Pick a Minecraft version and, optionally, a mod loader.", |_| {});
     if app.inst.new_version.is_empty() { app.inst.new_version = app.latest.0.clone(); }
     widgets::card(&p).show(ui, |ui| {
-        ui.set_max_width(560.0);
+        ui.set_max_width(ui.available_width().min(560.0));
         egui::Grid::new("create").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
             ui.label("Name");
             ui.add(egui::TextEdit::singleline(&mut app.inst.new_name).hint_text(if app.inst.new_version.is_empty() { "My world".to_string() } else { app.inst.new_version.clone() }));
@@ -587,11 +599,15 @@ fn import(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     if ui.button("‹ Instances").clicked() { app.inst.view = View::List; }
     ui.add_space(6.0);
-    super::header(ui, &p, "Import", "Copies instances from other launchers. The originals are never changed.", |ui| {
+    super::header(ui, &p, "Import", "Copies instances from other launchers. The originals are never changed.", |_| {});
+    // under the title, wrapping onto a second line when the window is narrow
+    ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(!app.inst.scanning, egui::Button::new("⟳ Scan again")).clicked() { start_scan(app); }
         if ui.button("📦 Import a ZIP…").clicked() { import_zip(app); }
+        if ui.button("🧩 Import a Modrinth pack (.mrpack)…").clicked() { import_mrpack(app); }
         if ui.button("📁 Choose a folder…").clicked() { pick_folder(app); }
     });
+    ui.add_space(8.0);
     if app.inst.scanning {
         ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for Minecraft launchers…"); });
         widgets::skeleton_cards(ui, &p, 3, 54.0);
@@ -718,6 +734,19 @@ fn import_zip(app: &mut App) {
         |a, inst| { a.refresh(); a.inst.view = View::List; a.toast(ToastKind::Success, format!("Imported '{}' (Minecraft {})", inst.name, inst.mc_version)); });
 }
 
+fn import_mrpack(app: &mut App) {
+    let Some(f) = rfd::FileDialog::new().add_filter("Modrinth modpack", &["mrpack"]).pick_file() else { return };
+    let base = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Modpack".into());
+    let (p, h) = (app.paths.clone(), app.http.clone());
+    let name = Instance::unique_name(&p, &base);
+    app.run("Import modpack", async move { stclient::mrpack::import(&p, &h, &f, &name).await }, |a, (inst, warnings)| {
+        a.refresh();
+        a.inst.view = View::List;
+        a.toast(ToastKind::Success, format!("Imported '{}' (Minecraft {})", inst.name, inst.mc_version));
+        if !warnings.is_empty() { a.toast(ToastKind::Info, format!("{} file(s) were skipped: {}", warnings.len(), warnings.join("; "))); }
+    });
+}
+
 fn dialogs(app: &mut App, ctx: &egui::Context) {
     let p = app.p;
     if let Some((from, mut to)) = app.inst.rename.clone() {
@@ -749,7 +778,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         let mut picked: Option<Option<String>> = None;
         egui::Window::new("Choose an icon").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-            ui.set_max_width(460.0);
+            ui.set_max_width(ui.available_width().min(460.0));
             ui.horizontal_wrapped(|ui| {
                 for def in art::ICONS {
                     if let Some(t) = app.art.icon(&app.ctx, def.id) {
@@ -839,7 +868,7 @@ fn backups(app: &mut App, ui: &mut egui::Ui, inst: &Instance) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Back up this instance").strong());
         ui.label(RichText::new("Saves everything: worlds, mods, configs, resource packs and settings. Nothing is backed up automatically.").small().color(p.weak));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut app.inst.backup_note).hint_text("Note (optional), e.g. before 1.21 mods").desired_width(300.0));
             if app.inst.backing_up { ui.spinner(); ui.label("Backing up…"); }
             else if widgets::primary(ui, &p, "💾 Back up now").clicked() {
@@ -862,7 +891,8 @@ fn backups(app: &mut App, ui: &mut egui::Ui, inst: &Instance) {
             ui.horizontal(|ui| {
                 ui.label("💾");
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(if b.note.is_empty() { super::game::ago_secs(b.created) } else { b.note.clone() }).strong());
+                    ui.set_max_width((ui.available_width() - 150.0).max(100.0));
+                    widgets::trunc(ui, RichText::new(if b.note.is_empty() { super::game::ago_secs(b.created) } else { b.note.clone() }).strong());
                     ui.label(RichText::new(format!("{} · {}", super::game::ago_secs(b.created), super::fmt_size(b.size))).small().color(p.weak));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -47,7 +47,7 @@ fn now() -> u64 {
 
 /// Usernames go into URL filters, so only allow what the database allows.
 fn clean_name(n: &str) -> Result<&str> {
-    if n.len() >= 3 && n.len() <= 20 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { Ok(n) } else { bail!("invalid username '{n}'") }
+    if n.len() >= 3 && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { Ok(n) } else { bail!("invalid username '{n}'") }
 }
 fn clean_uuid(u: &str) -> Result<&str> {
     if u.len() == 36 && u.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { Ok(u) } else { bail!("invalid id '{u}'") }
@@ -140,6 +140,19 @@ impl Community {
         self.ensure_fresh().await?;
         let s = self.session.as_ref().context("not signed in")?;
         Ok((self.url.clone(), self.key.clone(), s.access_token.clone(), s.expires_at))
+    }
+
+    /// A token for the STClient Social mod in a running game: refreshed early so it lasts at least
+    /// `min_left` seconds. Only the short-lived access token leaves the launcher, never the refresh token.
+    pub async fn game_session(&mut self, min_left: u64) -> Result<(String, u64, String)> {
+        let s = self.session.clone().context("not signed in")?;
+        if s.expires_at < now() + min_left {
+            let v = self.auth_post("/auth/v1/token?grant_type=refresh_token", json!({"refresh_token": s.refresh_token})).await
+                .context("session expired; sign in again")?;
+            self.store_session(&v)?;
+        }
+        let s = self.session.as_ref().context("not signed in")?;
+        Ok((s.access_token.clone(), s.expires_at, s.user_id.clone()))
     }
 
     /// Signs in with a Minecraft access token. The server verifies it with Mojang and returns a
@@ -354,13 +367,13 @@ impl Community {
     pub async fn conversations(&mut self) -> Result<Value> {
         let uid = self.uid()?;
         self.req(Method::GET, "/rest/v1/conversation_members", &[
-            ("select", "conversation:conversations(id,is_group,name,created_at,created_by,members:conversation_members(user:profiles(id,username)))".into()),
+            ("select", "conversation:conversations(id,is_group,name,created_at,created_by,members:conversation_members(user:profiles(id,username,avatar_id)))".into()),
             ("user_id", format!("eq.{uid}")),
         ], None, None).await
     }
     pub async fn messages_of(&mut self, conversation: &str) -> Result<Value> {
         self.req(Method::GET, "/rest/v1/messages", &[
-            ("select", "*,sender:profiles!messages_sender_id_fkey(id,username)".into()),
+            ("select", "*,sender:profiles!messages_sender_id_fkey(id,username,avatar_id)".into()),
             ("conversation_id", format!("eq.{}", clean_uuid(conversation)?)),
             ("order", "created_at.desc".into()), ("limit", "100".into()),
         ], None, None).await
@@ -875,5 +888,49 @@ impl Community {
     pub async fn admin_delete_role(&mut self, id: &str) -> Result<()> {
         self.req(Method::DELETE, "/rest/v1/roles", &[("id", format!("eq.{}", clean_uuid(id)?))], None, None).await?;
         Ok(())
+    }
+}
+
+/// Where the launcher hands its sign-in to the STClient Social mod inside a game folder.
+pub fn game_session_file(game_dir: &Path) -> std::path::PathBuf { game_dir.join("config").join("stclient").join("launcher-session.json") }
+
+/// Writes the short-lived game session (readable by the user only) for the mod to pick up.
+pub fn write_game_session(game_dir: &Path, token: &str, expires_at: u64, user_id: &str) -> Result<()> {
+    let f = game_session_file(game_dir);
+    let dir = f.parent().context("bad game folder")?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("launcher-session.json.tmp");
+    let body = serde_json::to_vec(&json!({"access_token": token, "expires_at": expires_at, "user_id": user_id, "device_hash": crate::device::device_hash()}))?;
+    {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+        use std::io::Write;
+        o.open(&tmp)?.write_all(&body)?;
+    }
+    std::fs::rename(&tmp, &f)?;
+    Ok(())
+}
+
+/// Removes the game session (the game exited or the user signed out).
+pub fn remove_game_session(game_dir: &Path) { let _ = std::fs::remove_file(game_session_file(game_dir)); }
+
+#[cfg(test)]
+mod game_session_tests {
+    #[test]
+    fn game_session_file_is_written_privately_and_removed() {
+        let dir = std::env::temp_dir().join(format!("stclient-gs-{}", std::process::id()));
+        super::write_game_session(&dir, "tok", 123, "uid-1").unwrap();
+        let f = super::game_session_file(&dir);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(v["access_token"], "tok");
+        assert_eq!(v["expires_at"], 123);
+        assert!(v.get("refresh_token").is_none(), "the refresh token never leaves the launcher");
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600); }
+        super::remove_game_session(&dir);
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

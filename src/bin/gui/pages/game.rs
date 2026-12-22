@@ -52,6 +52,7 @@ pub fn launch(app: &mut App, name: String, quick: Option<QuickPlay>) {
     app.settings.touch_recent(&name);
     app.save_settings();
     app.send_presence();
+    app.last_handoff = None; // the new game gets its STClient sign-in right away
     let target = match &quick { Some(QuickPlay::Server(s)) => format!(" → {s}"), Some(QuickPlay::World(w)) => format!(" → {w}"), None => String::new() };
     app.toast(ToastKind::Info, format!("Starting {name}{target}…"));
     let (p, h, user) = (app.paths.clone(), app.http.clone(), app.player_name());
@@ -62,7 +63,7 @@ pub fn launch(app: &mut App, name: String, quick: Option<QuickPlay>) {
     app.game.output_inst = name.clone();
     app.game.crash = None;
     app.game.started_at = Some(crate::now_secs());
-    let opts = launch::LaunchOpts { kill: kill.clone(), output: Some(out.clone()), quick_play: quick };
+    let opts = launch::LaunchOpts { kill: kill.clone(), output: Some(out.clone()), quick_play: quick, social_mod: Some(app.settings.social_mod) };
     app.spawn(async move {
         let res = launch::run_instance_with(&p, &h, &name, false, &user, opts).await;
         Msg::Apply(Box::new(move |a: &mut App| finished(a, name, res, out)))
@@ -191,27 +192,28 @@ pub fn crash_window(app: &mut App, ctx: &egui::Context) {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         mod_icon(app, ui, icon.as_deref(), &dep.needed_by, 40.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(RichText::new(&dep.needed_by).strong());
-                                ui.label("needs");
-                                let dn = project.as_ref().and_then(|p| p.as_ref()).map(|p| p.title.clone()).unwrap_or_else(|| dep.dep_name.clone());
-                                ui.label(RichText::new(dn).strong().color(p.primary));
-                            });
-                            ui.label(RichText::new(format!("{} · mod id {}", dep.version, dep.dep_id)).small().color(p.weak));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        widgets::row_with_actions(ui, egui::Align::Center, |ui| {
                             match project {
                                 None => { ui.spinner(); }
                                 Some(None) => { ui.label(RichText::new("Not found on Modrinth").small().color(p.warn)); }
                                 Some(Some(pr)) => {
                                     if *installed { ui.label(RichText::new("✔ Installed").color(p.ok)); }
                                     else if *installing { ui.spinner(); ui.label("Installing…"); }
-                                    else if widgets::primary(ui, &p, &format!("⬇ Download {}", pr.title)).clicked() { install = Some(i); }
+                                    else if widgets::primary(ui, &p, "⬇ Download").on_hover_text(format!("Download {} from Modrinth", pr.title)).clicked() { install = Some(i); }
                                     mod_icon(app, ui, pr.icon_url.as_deref(), &pr.title, 28.0);
                                 }
                             }
+                        }, |ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(RichText::new(&dep.needed_by).strong());
+                                    ui.label("needs");
+                                    let dn = project.as_ref().and_then(|p| p.as_ref()).map(|p| p.title.clone()).unwrap_or_else(|| dep.dep_name.clone());
+                                    ui.label(RichText::new(dn).strong().color(p.primary));
+                                });
+                                widgets::trunc(ui, RichText::new(format!("{} · mod id {}", dep.version, dep.dep_id)).small().color(p.weak));
+                            });
                         });
                     });
                 });
@@ -252,7 +254,7 @@ pub fn logs(app: &mut App, ui: &mut egui::Ui) {
         ui.label(RichText::new("Start the game to see its log here.").color(p.weak));
         return;
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let running = app.playing.as_deref() == Some(app.game.output_inst.as_str());
         ui.label(RichText::new(&app.game.output_inst).strong());
         ui.label(RichText::new(if running { "● running" } else { "stopped" }).color(if running { p.ok } else { p.weak }));
@@ -309,30 +311,36 @@ pub fn recents(app: &mut App, ui: &mut egui::Ui, inst: &Instance, limit: usize) 
         return;
     }
     for e in list {
+        // The right-click menu sits on the icon + name only: on the whole card it would cover Join and eat its clicks.
         let r = widgets::card(&p).inner_margin(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let icon = e.icon(&app.paths, inst);
-                let tex = icon.and_then(|path| {
-                    let key = format!("worldicon:{}", path.display());
-                    app.image(&key, move || async move { Ok(tokio::fs::read(path).await?) })
-                });
-                match tex {
-                    Some(t) => { ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(30.0, 30.0)).rounding(4.0)); }
-                    None => { ui.label(RichText::new(if e.kind == stclient::recent::Kind::Server { "🌐" } else { "🗺" }).size(22.0)); }
-                }
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(e.label()).strong());
-                    let kind = if e.kind == stclient::recent::Kind::Server { "Server" } else { "World" };
-                    ui.label(RichText::new(format!("{kind} · {}", ago_secs(e.last))).small().color(p.weak));
-                });
+                let left = ui.horizontal(|ui| {
+                    let icon = e.icon(&app.paths, inst);
+                    let tex = icon.and_then(|path| {
+                        let key = format!("worldicon:{}", path.display());
+                        app.image(&key, move || async move { Ok(tokio::fs::read(path).await?) })
+                    });
+                    match tex {
+                        Some(t) => { ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(30.0, 30.0)).rounding(4.0)); }
+                        None => { ui.label(RichText::new(if e.kind == stclient::recent::Kind::Server { "🌐" } else { "🗺" }).size(22.0)); }
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(e.label()).strong());
+                        let kind = if e.kind == stclient::recent::Kind::Server { "Server" } else { "World" };
+                        ui.label(RichText::new(format!("{kind} · {}", ago_secs(e.last))).small().color(p.weak));
+                    });
+                }).response;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Join").on_hover_text(if app.playing.is_some() { "Restarts the game into it" } else { "Starts the game straight into it" }).clicked() {
+                    let join_btn = ui.button("Join").on_hover_text(if app.playing.is_some() { "Restarts the game into it" } else { "Starts the game straight into it" });
+                    widgets::test_hook(ui, "join", &join_btn);
+                    if join_btn.clicked() {
                         join(app, inst.name.clone(), e.quick_play());
                     }
                 });
-            });
-        }).response;
+                left
+            }).inner
+        }).inner;
         r.context_menu(|ui| {
             if e.kind == stclient::recent::Kind::Server && ui.button("Copy address").clicked() { ui.ctx().copy_text(e.id.clone()); ui.close_menu(); }
             if e.kind == stclient::recent::Kind::Server && ui.button("Remove from list").clicked() {

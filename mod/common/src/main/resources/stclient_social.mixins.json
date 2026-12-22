@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.stclient.social.mc.mixin",
+  "compatibilityLevel": "${compat}",
+  "client": ["TitleScreenMixin", "PauseScreenMixin", "GuiMixin", "MinecraftMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

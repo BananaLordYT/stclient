@@ -1,4 +1,4 @@
-# STClient 0.6.2 — completion report
+# STClient 1.0.0 — completion report
 
 This is the state of the work, what was checked and how, and what still has to be done
 outside the code (deploying the backend, publishing a release).
@@ -106,6 +106,59 @@ outside the code (deploying the backend, publishing a release).
   the Azure app id is not approved for the Minecraft API yet).
 - **Kill**: while a game runs, Play turns into a red Kill button (nav, Home, instance page) that asks first.
 - Not verified: migration 6 not run; the Admin tab's upload/save/remove calls were not run against the server.
+
+## 0.11.0: in-game Social mod, modpacks, layout and Windows fixes
+- **STClient Social mod** (`mod/`, Fabric, no Fabric API needed): one build per Minecraft version group from
+  1.14.4 to 1.21.11 plus 26.4 (14 jars). STClient button right under Realms on the title screen (logo,
+  unread badge with a short pulse, tooltip; a square logo button next to Realms when a big GUI scale leaves no
+  room), a logo button in the pause menu, message pop-ups in game, and a full social screen: chats with
+  history, timestamps and unread counts, friends with online status and requests, profiles, notification and
+  privacy settings. Realtime through the same Supabase backend as the launcher; polling fallback; token
+  refresh and reconnects with backoff; all network work off the render thread.
+  Sign-in: the launcher hands the running game a short-lived token (`config/stclient/launcher-session.json`,
+  owner-only, refreshed every 5 minutes, deleted when the game exits). Without the launcher, the mod signs in
+  with username + password once and keeps only a refresh token; it never stores the password.
+- **Launcher installs it**: Fabric/Quilt instances get the matching jar before they start
+  (`src/social_mod.rs`). The jars are listed in the signed release manifest, so they get the same
+  signature + SHA-256 checks as launcher updates. Switch: Social → Privacy → "In Minecraft".
+- **Modrinth modpacks**: Instances → Import → "Import a Modrinth pack (.mrpack)" (`src/mrpack.rs`).
+- **Windows**: Java (game, version checks, Forge installer) starts without a console window.
+- **Layout**: nothing runs off the window at the smallest size any more (see `docs/LAUNCHER_AUDIT.md`), and
+  the GUI test fails on any text, box or picture cut off at the window edge.
+- Checked: `cargo test` (lib + GUI), the mod's core self-test against a fake backend, and an in-game self-test
+  per Minecraft version (title screen at every GUI scale, the social screen at every scale and tab with
+  text-overlap checks, sending a message, the badge counting a new message + friend request) on a hidden
+  display with software OpenGL.
+- Not checked: the pause-menu button and in-game pop-ups while inside a world (the self-test stays on the
+  title screen); Minecraft 26.1–26.3 have no build yet; the Windows console change was compiled, not run on Windows.
+
+## 1.0.0
+First stable release: everything below (0.11.1 work) plus the source published on GitHub.
+
+## 0.11.1: smaller title-screen button, 32-character usernames
+- The Social mod's title-screen button is now a small square logo button in the row of vanilla's
+  icon buttons (Language, Accessibility), kept symmetrical: on 26.x it is the last icon and the
+  row is re-centered; on older versions (Language | Options | Quit | Accessibility) it sits in the
+  middle, with Options and Quit each 12 px narrower so the row keeps its width. Mod version 1.0.1.
+  In-game self-test on all 14 version groups checks: square, in the icon row, right next to its
+  neighbour, row centered, no overlaps, on screen, at every GUI scale. Test runs are now silent.
+- New mod builds for Minecraft 26.1 (26.1-26.1.2) and 26.2-26.3, so every release from 1.14.4 to
+  26.4.1 is covered (16 jars). 26.1 renamed GuiGraphics/render to GuiGraphicsExtractor/extractRenderState;
+  26.2 moved the screen and overlay to Minecraft.gui and the HUD to Hud.
+- New pixel-art "ST orbit" emblem on the title-screen button and in the social screen.
+- Copy to New Version also checks CurseForge: mods STClient installed from CurseForge are matched by
+  their recorded project id and get the newest file for the target (CurseForge CDN only, SHA-1
+  verified, CurseForge dependencies added by id); mods Modrinth does not know are searched on
+  CurseForge by name and must be confirmed. (CurseForge's fingerprint lookup is a POST, which the
+  STClient server proxy does not allow, so unrecorded CurseForge jars are matched by name.)
+- The STClient Social mod is no longer listed with an instance's mods (Content, counts, Copy to New
+  Version, ZIP export, Library publishing). It is checked at every launch and added or replaced
+  when missing or different; the switch is in Settings → Advanced and on the Social page.
+- Usernames can be 3-32 characters (was 20 in the launcher and backend, 16 in the mod and website
+  chat). **Needs deploying:** run `supabase/migration_10_username_32.sql` in the SQL editor and
+  redeploy the `account-register` function; until then the server still stops at 20.
+  Local (offline) Minecraft names stay at 16, which is Minecraft's own limit.
+- The v0.11.0 GitHub release was removed.
 
 ## Not verified / still to do
 - **The backend changes are not deployed.** migrations 5a/5b have not been run (no database access

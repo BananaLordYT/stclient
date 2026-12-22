@@ -135,7 +135,7 @@ fn cf_unavailable(e: &anyhow::Error) -> bool {
 }
 
 /// GET a CurseForge API path ("/mods/search"): directly with a personal key, or through STClient's server.
-fn cf_get(http: &reqwest::Client, key: &str, path: &str) -> reqwest::RequestBuilder {
+pub(crate) fn cf_get(http: &reqwest::Client, key: &str, path: &str) -> reqwest::RequestBuilder {
     if key == CF_PROXY {
         let (url, anon) = crate::community::server();
         http.get(format!("{url}/functions/v1/cf-proxy/v1{path}")).header("apikey", &anon).header("Authorization", format!("Bearer {anon}"))
@@ -194,7 +194,7 @@ async fn search_modrinth(http: &reqwest::Client, f: &Filter, offset: u32) -> Res
     }).collect())
 }
 
-fn cf_loader(l: &str) -> Option<u32> {
+pub(crate) fn cf_loader(l: &str) -> Option<u32> {
     match l { "forge" => Some(1), "fabric" => Some(4), "quilt" => Some(5), "neoforge" => Some(6), _ => None }
 }
 
@@ -409,7 +409,7 @@ pub async fn install(
 
 pub fn list_installed(paths: &Paths, inst: &Instance, kind: Kind) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(inst.game_dir(paths).join(kind.folder()))
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| kind != Kind::Mod || !crate::social_mod::is_ours(n)).collect())
         .unwrap_or_default();
     v.sort();
     v

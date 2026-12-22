@@ -20,7 +20,7 @@ on conflict (name) do nothing;
 
 create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
-  username text not null check (username ~ '^[A-Za-z0-9_]{3,20}$'),
+  username text not null check (username ~ '^[A-Za-z0-9_]{3,32}$'),
   display_name text,
   avatar_url text,
   mc_uuid text,
@@ -227,9 +227,9 @@ declare base text; uname text;
 begin
   base := regexp_replace(coalesce(new.raw_user_meta_data ->> 'username', 'player'), '[^A-Za-z0-9_]', '', 'g');
   if length(base) < 3 then base := 'player'; end if;
-  uname := left(base, 20);
+  uname := left(base, 32);
   while exists (select 1 from profiles where lower(username) = lower(uname)) loop
-    uname := left(base, 14) || '_' || substr(md5(random()::text), 1, 5);
+    uname := left(base, 26) || '_' || substr(md5(random()::text), 1, 5);
   end loop;
   insert into profiles (id, username, display_name) values (new.id, uname, uname);
   return new;

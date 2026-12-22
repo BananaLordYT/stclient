@@ -8,6 +8,44 @@ pub fn card(p: &Palette) -> egui::Frame {
     egui::Frame::none().fill(p.card).rounding(10.0).inner_margin(14.0).stroke(Stroke::new(1.0f32, p.border))
 }
 
+/// A row with actions on the right and content on the left. The actions are laid out first, so
+/// the content only gets the width that is really left and never runs underneath the buttons.
+/// Text inside `content` should wrap or truncate (`Label::truncate`/`wrap`).
+pub fn row_with_actions<R>(ui: &mut Ui, align: egui::Align, actions: impl FnOnce(&mut Ui), content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.with_layout(egui::Layout::right_to_left(align), |ui| {
+        actions(ui);
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::left_to_right(align), |ui| {
+            ui.set_max_width(ui.available_width());
+            content(ui)
+        }).inner
+    }).inner
+}
+
+/// Paints one line of text no wider than `max_w`, cut with "…" when it does not fit.
+pub fn paint_text_fit(painter: &egui::Painter, pos: egui::Pos2, align: egui::Align2, text: String, font: egui::FontId, color: Color32, max_w: f32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
+/// In a `horizontal_wrapped` row: starts a new line when the next `need` pixels do not fit.
+/// Needed before ComboBoxes and other compound widgets, which egui does not wrap by itself.
+pub fn fit(ui: &mut Ui, need: f32) {
+    if ui.available_size_before_wrap().x < need && ui.cursor().min.x > ui.max_rect().min.x + 1.0 { ui.end_row(); }
+}
+
+/// Width of a ComboBox button as egui lays it out (for `fit`).
+pub fn combo_w(ui: &Ui) -> f32 { ui.spacing().combo_width + ui.spacing().item_spacing.x + 4.0 }
+
+/// A label that is cut with "…" instead of running into what is next to it.
+pub fn trunc(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    ui.add(egui::Label::new(text).truncate())
+}
+
 pub fn subtle(p: &Palette) -> egui::Frame {
     egui::Frame::none().fill(p.card_hover).rounding(8.0).inner_margin(10.0)
 }
@@ -222,8 +260,9 @@ fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, p: &Palette, id: &str, current: T, items: &[(T, String)]) -> Option<T> {
     let mut picked = None;
     let mut sel_rect = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    // wraps onto a second row when the window is too narrow, instead of pushing the page wider
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 14.0);
         for (t, label) in items {
             let selected = *t == current;
             let text = RichText::new(label).size(14.5).color(if selected { p.text } else { p.weak });
@@ -423,3 +462,19 @@ pub fn decode_image(bytes: &[u8], max: u32) -> Option<ColorImage> {
     let rgba = img.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
+
+/// A card or frame that can be clicked (and right-clicked) as a whole. Its click area sits *behind*
+/// the widgets inside it, so buttons in the card still get their own clicks.
+/// (`frame.show(..).response.interact(click)` would put the click area on top and swallow them.)
+pub fn click_frame<R>(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| frame.show(ui, add).inner)
+}
+
+/// Tests: remembers where a widget was drawn so a test can click it like a user would.
+#[cfg(test)]
+pub fn test_hook(ui: &egui::Ui, key: &str, r: &egui::Response) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("test-hook", key)), (r.rect, r.id)));
+}
+#[cfg(not(test))]
+#[inline(always)]
+pub fn test_hook(_ui: &egui::Ui, _key: &str, _r: &egui::Response) {}

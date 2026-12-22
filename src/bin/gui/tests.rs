@@ -12,15 +12,116 @@ fn data_dir(tag: &str) -> Paths {
     Paths { root }
 }
 
+/// Simulated clock for test frames: always moves forward.
+fn tick() -> f64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static T: AtomicU64 = AtomicU64::new(0);
+    10.0 + T.fetch_add(1, Ordering::Relaxed) as f64 * 0.05
+}
+
+thread_local! {
+    /// Window size used by `run_frames` (tests can change it).
+    static SCREEN: std::cell::Cell<egui::Vec2> = std::cell::Cell::new(egui::vec2(1180.0, 760.0));
+    /// When set, every frame's text is checked for overlaps and problems are collected here.
+    static OVERLAPS: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> = std::cell::RefCell::new(None);
+    /// Where the frames come from, for the overlap report.
+    static WHERE: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+}
+
 fn run_frames(app: &mut App, ctx: &egui::Context, n: usize) {
     for i in 0..n {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))),
-            time: Some(i as f64 * 0.05 + 10.0),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN.with(|s| s.get()))),
+            time: Some(tick()),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.frame(ctx));
+        let check = i + 1 == n && OVERLAPS.with(|o| o.borrow().is_some());
+        let _ = ctx.run(input, |ctx| { app.frame(ctx); if check { collect_overlaps(ctx); } });
     }
+}
+
+/// Visible text pieces per layer: (visible rect, text).
+fn text_rects(ctx: &egui::Context) -> Vec<Vec<(egui::Rect, String)>> {
+    fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, String)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                // each laid-out row separately: a wrapped paragraph's bounding box is not where its letters are
+                for row in &t.galley.rows {
+                    let r = row.rect.translate(t.pos.to_vec2()).intersect(clip);
+                    let text: String = row.glyphs.iter().map(|g| g.chr).collect();
+                    let text = text.trim().to_string();
+                    if r.width() > 2.0 && r.height() > 2.0 && !text.is_empty() && !t.galley.is_empty() { out.push((r, text)); }
+                }
+            }
+            egui::Shape::Vec(v) => for s in v { walk(s, clip, out); },
+            _ => {}
+        }
+    }
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    ctx.graphics(|g| layers.iter().filter_map(|l| g.get(*l)).map(|list| {
+        let mut out = vec![];
+        for cs in list.all_entries() { walk(&cs.shape, cs.clip_rect, &mut out); }
+        out
+    }).collect())
+}
+
+/// Text whose row is cut by the right edge of its visible area: content pushed out of view.
+fn cut_off_text(ctx: &egui::Context) -> Vec<String> {
+    fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => for row in &t.galley.rows {
+                let r = row.rect.translate(t.pos.to_vec2());
+                let text: String = row.glyphs.iter().map(|g| g.chr).collect();
+                let text = text.trim().to_string();
+                // visible at its start but running out of the clip on the right
+                if !text.is_empty() && r.min.x < clip.max.x - 4.0 && r.max.x > clip.max.x + 3.0 && r.max.y > clip.min.y && r.min.y < clip.max.y {
+                    out.push(format!("'{}' cut off at x={:.0} (text ends at {:.0})", text.chars().take(40).collect::<String>(), clip.max.x, r.max.x));
+                }
+            },
+            // cards and buttons pushed out past the right edge of their area
+            egui::Shape::Rect(r) if r.rect.min.x < clip.max.x - 4.0 && r.rect.max.x > clip.max.x + 3.0 && r.rect.width() < 2000.0
+                && r.rect.max.y > clip.min.y && r.rect.min.y < clip.max.y && r.fill.a() > 0 => {
+                out.push(format!("a box is cut off at x={:.0} (box {:.0},{:.0}-{:.0},{:.0})", clip.max.x, r.rect.min.x, r.rect.min.y, r.rect.max.x, r.rect.max.y));
+            }
+            egui::Shape::Circle(c) if c.center.x - c.radius < clip.max.x - 4.0 && c.center.x + c.radius > clip.max.x + 3.0
+                && c.center.y > clip.min.y && c.center.y < clip.max.y => {
+                out.push(format!("a picture is cut off at x={:.0} (circle at {:.0},{:.0})", clip.max.x, c.center.x, c.center.y));
+            }
+            egui::Shape::Vec(v) => for s in v { walk(s, clip, out); },
+            _ => {}
+        }
+    }
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    ctx.graphics(|g| {
+        let mut out = vec![];
+        for l in &layers { if let Some(list) = g.get(*l) { for cs in list.all_entries() { walk(&cs.shape, cs.clip_rect, &mut out); } } }
+        out
+    })
+}
+
+fn collect_overlaps(ctx: &egui::Context) {
+    let place = WHERE.with(|w| w.borrow().clone());
+    let mut found: Vec<String> = cut_off_text(ctx).into_iter().map(|c| format!("{place}: {c}")).collect();
+    let screen = ctx.screen_rect();
+    for layer in text_rects(ctx) {
+        for (r, t) in &layer {
+            if r.max.x > screen.max.x + 1.0 || r.max.y > screen.max.y + 1.0 {
+                found.push(format!("{place}: '{}' runs past the window edge [{:.0},{:.0}-{:.0},{:.0}]", t.chars().take(40).collect::<String>(), r.min.x, r.min.y, r.max.x, r.max.y));
+            }
+        }
+        for (i, (a, ta)) in layer.iter().enumerate() {
+            for (b, tb) in &layer[i + 1..] {
+                let x = a.intersect(*b);
+                if x.width() <= 1.0 || x.height() <= 1.0 { continue; }
+                // the same text painted twice at the same spot (shadows, selection) is not an overlap
+                if ta == tb && (a.min - b.min).length() < 1.5 { continue; }
+                let small = a.area().min(b.area());
+                if x.area() > small * 0.15 { found.push(format!("{place}: '{}' overlaps '{}' at {:.0},{:.0} [{:.0},{:.0}-{:.0},{:.0} vs {:.0},{:.0}-{:.0},{:.0}]", ta.chars().take(40).collect::<String>(), tb.chars().take(40).collect::<String>(), x.min.x, x.min.y,
+                    a.min.x, a.min.y, a.max.x, a.max.y, b.min.x, b.min.y, b.max.x, b.max.y)); }
+            }
+        }
+    }
+    OVERLAPS.with(|o| if let Some(set) = o.borrow_mut().as_mut() { set.extend(found); });
 }
 
 fn staff_me() -> Value {
@@ -48,15 +149,23 @@ fn fill_samples(app: &mut App) {
         json!({"requester": me_id, "addressee": "x", "status": "accepted", "req": friend("BananaLordCool", "online"), "addr": friend("Alex", "playing")}),
         json!({"requester": "y", "addressee": me_id, "status": "pending", "req": friend("Bob", "offline"), "addr": friend("BananaLordCool", "online")}),
         json!({"requester": me_id, "addressee": "z", "status": "pending", "req": friend("BananaLordCool", "online"), "addr": friend("Carol", "away")}),
+        // several friends, so the cards fill more than one row
+        json!({"requester": me_id, "addressee": "f1", "status": "accepted", "req": friend("BananaLordCool", "online"), "addr": friend("Dana", "online")}),
+        json!({"requester": me_id, "addressee": "f2", "status": "accepted", "req": friend("BananaLordCool", "online"), "addr": friend("Eve_With_A_Long_Name", "offline")}),
+        json!({"requester": me_id, "addressee": "f3", "status": "accepted", "req": friend("BananaLordCool", "online"), "addr": friend("Frank", "away")}),
+        json!({"requester": "f4", "addressee": me_id, "status": "accepted", "req": friend("Grace", "online"), "addr": friend("BananaLordCool", "online")}),
+        json!({"requester": "f5", "addressee": me_id, "status": "accepted", "req": friend("Heidi", "offline"), "addr": friend("BananaLordCool", "online")}),
+        json!({"requester": me_id, "addressee": "f6", "status": "accepted", "req": friend("BananaLordCool", "online"), "addr": friend("Ivan", "online")}),
     ]);
     app.social.convs = vec![
         json!({"conversation": {"id": "c1", "is_group": false, "members": [{"user": {"username": "BananaLordCool"}}, {"user": {"username": "Alex"}}]}}),
-        json!({"conversation": {"id": "c2", "is_group": true, "name": "Builders", "members": []}}),
+        json!({"conversation": {"id": "c2", "is_group": true, "name": "Builders of the Very Big Castle", "members": (["BananaLordCool", "Alex", "Dana", "Eve_With_A_Long_Name", "Frank", "Grace", "Heidi", "Ivan", "Judy", "Mallory", "Niaj", "Olivia", "Peggy", "Rupert", "Sybil", "Trent", "Victor", "Walter", "Xena", "Yuri"]
+            .iter().map(|n| json!({"user": {"id": format!("id-{n}"), "username": n}})).collect::<Vec<_>>())}}),
     ];
     app.social.open_conv = Some("c1".into());
     app.social.last_msgs = Some(std::time::Instant::now());
     app.social.msgs = vec![
-        json!({"id": "m1", "body": "hello there", "created_at": "2026-12-01T10:00:00+00:00", "sender": {"username": "Alex"}}),
+        json!({"id": "m1", "body": "hello there", "created_at": "2026-12-01T10:00:00+00:00", "sender": {"id": "id-Alex", "username": "Alex"}}),
         json!({"id": "m3", "body": "", "file_id": "f1", "file_kind": "file", "file_name": "world.zip", "file_size": 1_234_567, "created_at": "2026-12-01T10:00:30+00:00", "sender": {"username": "Alex"}}),
         json!({"id": "m4", "body": "look", "file_id": "f2", "file_kind": "image", "file_name": "shot.png", "file_size": 99_000, "created_at": "2026-12-01T10:00:40+00:00", "sender": {"username": "BananaLordCool"}}),
         json!({"id": "m2", "body": "hi! ".repeat(60), "created_at": "2026-12-01T10:01:00+00:00", "edited_at": "2026-12-01T10:02:00+00:00", "sender": {"username": "BananaLordCool"}}),
@@ -125,10 +234,13 @@ fn fill_samples(app: &mut App) {
     app.latest = ("1.21".into(), "26w01a".into());
 }
 
+fn at(s: impl Into<String>) { WHERE.with(|w| *w.borrow_mut() = s.into()); }
+
 fn every_view(app: &mut App, ctx: &egui::Context) {
     use Section::*;
     for sec in [Home, Instances, Content, Library, Social, Admin, Settings] {
         app.go(sec);
+        at(format!("{sec:?}"));
         run_frames(app, ctx, 3);
     }
     for v in [instances::View::List, instances::View::Details("Test World".into()), instances::View::Create, instances::View::Import] {
@@ -136,6 +248,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
         app.go(Section::Instances);
         for t in [instances::DetailTab::Overview, instances::DetailTab::Mods, instances::DetailTab::ResourcePacks, instances::DetailTab::Shaders, instances::DetailTab::Worlds, instances::DetailTab::Backups, instances::DetailTab::Settings] {
             app.inst.tab = t;
+            at(format!("Instances {:?} {t:?}", app.inst.view));
             run_frames(app, ctx, 2);
         }
     }
@@ -149,12 +262,14 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
 
     for t in [content::Tab::Mods, content::Tab::ResourcePacks, content::Tab::Shaders, content::Tab::Community] {
         app.content.tab = t;
+        at(format!("Content {t:?}"));
         app.go(Section::Content);
         run_frames(app, ctx, 2);
     }
     for t in [library::Tab::Default, library::Tab::Community, library::Tab::Manage] {
         app.lib.tab = t;
         app.lib.loaded = true;
+        at(format!("Library {t:?}"));
         app.go(Section::Library);
         run_frames(app, ctx, 2);
     }
@@ -169,9 +284,16 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     for t in [social::Tab::Friends, social::Tab::Chats, social::Tab::Notifications, social::Tab::Settings] {
         app.social.tab = t;
         app.social.dirty = false;
+        at(format!("Social {t:?}"));
         app.go(Section::Social);
         run_frames(app, ctx, 2);
     }
+    // a group chat with many members
+    app.social.tab = social::Tab::Chats;
+    app.social.open_conv = Some("c2".into());
+    at("Social group chat");
+    run_frames(app, ctx, 2);
+    app.social.open_conv = Some("c1".into());
     app.social.viewing = Some(json!({"id": "00000000-0000-0000-0000-000000000003", "username": "Alex", "about": "hey", "custom_status": "mining", "status": "playing",
         "activity": "Create", "last_seen": chrono_now_iso(), "created_at": "2026-03-01T00:00:00+00:00", "role": {"name": "Moderator", "color": "#55aaff"},
         "is_creator": true, "creations": [{"name": "Pack", "mc_version": "1.20.1", "loader": "fabric", "downloads": 3}]}));
@@ -191,6 +313,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     for t in [admin::Tab::Dashboard, admin::Tab::People, admin::Tab::Reports, admin::Tab::Applications, admin::Tab::Roles, admin::Tab::Banners, admin::Tab::Logs, admin::Tab::System] {
         app.admin.tab = t;
         app.admin.dirty = false;
+        at(format!("Admin {t:?}"));
         app.go(Section::Admin);
         run_frames(app, ctx, 2);
     }
@@ -199,11 +322,13 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.admin.edit = None;
 
     app.set.java_list = Some(vec![("/usr/bin/java".into(), 21, false)]);
-    for t in [set_page::Tab::Appearance, set_page::Tab::Accounts, set_page::Tab::Java, set_page::Tab::Discord, set_page::Tab::Updates, set_page::Tab::Advanced, set_page::Tab::Log] {
+    for t in [set_page::Tab::Appearance, set_page::Tab::Accounts, set_page::Tab::Java, set_page::Tab::SharedStorage, set_page::Tab::Discord, set_page::Tab::Updates, set_page::Tab::Advanced, set_page::Tab::Log] {
         app.set.tab = t;
+        at(format!("Settings {t:?}"));
         app.go(Section::Settings);
         run_frames(app, ctx, 2);
     }
+    at("dialogs and overlays");
     // dialogs and overlays
     app.ask("Ban Player123?", "Are you sure you want to ban Player123?", "Confirm", true, Some("reason"), |_, _| {});
     run_frames(app, ctx, 2);
@@ -221,6 +346,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.playing = inst.clone();
     app.kill_game = Some(Default::default());
     app.settings.selected_instance = inst;
+    at("Home while playing");
     app.go(Section::Home);
     run_frames(app, ctx, 2);
     instances::confirm_kill(app);
@@ -232,8 +358,9 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.set.ms_busy = true;
     *stclient::auth::LOGIN_URL.lock().unwrap() = Some("https://login.live.com/".into());
     app.set.tab = set_page::Tab::Accounts;
+    at("Settings Accounts while signing in");
     app.go(Section::Settings);
-    run_frames(app, ctx, 2);
+    run_frames(app, ctx, 6);
     set_page::cancel_microsoft_login(app);
     assert!(!app.set.ms_busy, "Cancel lets the user press Sign in again");
     for k in [ToastKind::Info, ToastKind::Success, ToastKind::Error] { app.toast(k, "A notification ".repeat(8)); }
@@ -241,6 +368,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.log_at(Level::Warn, "background request failed: timeout");
     app.handle(Msg::ErrDetail("People: something failed".into(), "People: HTTP 400: column reference \"target\" is ambiguous".into()));
     assert!(app.log.iter().any(|l| l.level == Level::Error && l.text.contains("ambiguous")), "errors keep the full detail");
+    at("live log");
     app.live_log.open = true;
     run_frames(app, ctx, 2);
     app.live_log.min_level = 2;
@@ -248,6 +376,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     run_frames(app, ctx, 2);
     app.live_log = Default::default();
     // game log (Home → Logs) and the crash screen with a missing dependency
+    at("game log and crash screen");
     let out: stclient::launch::SharedOutput = Default::default();
     for l in ["[12:00:00] [Render thread/INFO]: Connecting to mc.example.net, 25565", "[12:00:01] [main/WARN]: careful", "[12:00:02] [main/ERROR]: boom", "\tat x.y"] {
         out.lock().unwrap().push(l.into());
@@ -258,8 +387,10 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.home.tab = pages::home::Tab::Logs;
     app.go(Section::Home);
     run_frames(app, ctx, 2);
+    at("Home overview after a game");
     app.home.tab = pages::home::Tab::Overview;
     run_frames(app, ctx, 2);
+    at("crash screen");
     let info = stclient::crash::analyze(&[" - Mod 'Iris' (iris) 1.6 requires any version of mod 'Sodium' (sodium), which is missing!".to_string()], None, Some(1));
     assert_eq!(info.missing.len(), 1);
     app.game.crash = Some(pages::game::Crash { inst: "Test World".into(), deps: info.missing.iter().cloned().map(|dep| pages::game::DepRow { dep, project: Some(Some(project(2))), needed_by_icon: None, installing: false, installed: false }).collect(), info, report: None, report_text: Some("Description: test".into()) });
@@ -373,4 +504,269 @@ fn icons_and_banners_are_well_formed() {
         assert!(a.pixels == b.pixels, "banners are deterministic for the same version/loader");
     }
     assert_ne!(art::banner_image("1.20.1", None).pixels, art::banner_image("1.21", None).pixels);
+}
+
+/// Clicks a widget marked with `widgets::test_hook` like a user would (move, press, release) and
+/// returns whether that widget, and not something drawn over it, received the click.
+fn click_hooked(app: &mut App, ctx: &egui::Context, key: &str) -> bool { press_hooked(app, ctx, key, egui::PointerButton::Primary) }
+
+fn press_hooked(app: &mut App, ctx: &egui::Context, key: &str, button: egui::PointerButton) -> bool {
+    run_frames(app, ctx, 3);
+    let Some((rect, id)) = ctx.data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(("test-hook", key)))) else { panic!("{key} was not drawn") };
+    let at = rect.center();
+    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0)));
+    let frames = [
+        vec![egui::Event::PointerMoved(at)],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: Default::default() }],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: Default::default() }],
+    ];
+    let mut got = false;
+    for events in frames {
+        let input = egui::RawInput { screen_rect: screen, time: Some(tick()), events, ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.frame(ctx));
+        if ctx.viewport(|v| v.interact_widgets.clicked) == Some(id) || (button != egui::PointerButton::Primary && ctx.input(|i| i.pointer.secondary_released())) { got = true; }
+    }
+    if !got { eprintln!("{key}: rect {rect:?}, clicked {:?}", ctx.viewport(|v| v.interact_widgets.clicked)); }
+    got
+}
+
+#[test]
+fn jump_back_in_join_works_on_home() {
+    let paths = data_dir("join");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.selected_instance = Some("Test World".into());
+    st.save(&paths).unwrap();
+    let inst = stclient::instance::Instance::create(&paths, "Test World", "1.20.1", 2048).unwrap();
+    stclient::recent::record_run(&paths, &inst, &[("mc.example.net".into(), crate::now_secs())], std::time::SystemTime::now()).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.go(Section::Home);
+    assert!(click_hooked(&mut app, &ctx, "join"), "Join on the Home page is covered by something else");
+    assert!(app.playing.is_some(), "Join on the Home page did not start the game");
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn friend_request_buttons_can_be_clicked() {
+    for key in ["friend-accept", "friend-decline", "friend-cancel"] {
+        let paths = data_dir(key);
+        let mut st = Settings::default();
+        st.setup_done = true;
+        st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+        st.save(&paths).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, paths.clone());
+        app.set_me(Some(staff_me()));
+        fill_samples(&mut app);
+        app.go(Section::Social);
+        app.social.tab = social::Tab::Friends;
+        app.social.dirty = false; // sample data only: no reload from the server mid-test
+        if key == "friend-cancel" {
+            // only the sent request, so it is on screen without scrolling
+            app.social.friends = app.social.friends.take().map(|v| v.into_iter().filter(|f| f["status"] == "pending" && f["addr"]["username"] == "Carol").collect());
+        }
+        assert!(click_hooked(&mut app, &ctx, key), "{key} is covered by something else");
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+}
+
+#[test]
+fn copy_to_new_version_wizard_renders_every_step() {
+    use crate::pages::migrate::{self, Step};
+    use stclient::migrate::{Candidate, Entry, Ident, Plan, Report, Status, Target, TargetVersion};
+    let paths = data_dir("migrate");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    stclient::instance::Instance::create(&paths, "Test World", "1.20.1", 2048).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.versions = vec!["1.21".into(), "1.20.1".into()];
+    app.go(Section::Instances);
+    migrate::open(&mut app, "Test World");
+    assert!(app.inst.view == instances::View::Migrate("Test World".into()));
+    assert_eq!(app.mig.name, format!("Test World {}", app.mig.mc), "suggested name follows the version");
+    run_frames(&mut app, &ctx, 2);
+
+    let v = |n: &str, kind: &str| TargetVersion { version_id: n.into(), version_number: n.into(), version_type: kind.into(), filename: format!("m-{n}.jar"),
+        url: "https://cdn.modrinth.com/x".into(), sha1: Some("a".into()), sha512: None, size: 123_456, requires: vec![], incompatible: vec![] };
+    let cand = |t: &str| Candidate { project_id: t.into(), slug: t.into(), title: t.into(), downloads: 10 };
+    let mk = |name: &str, status: Status, ident: Ident, versions: Vec<TargetVersion>, include: bool| {
+        let mut e: Entry = serde_json::from_value(serde_json::json!({
+            "file": format!("{name}.jar"), "disabled": false, "name": name, "orig_version": "1.0", "sha1": "x", "ident": "Unknown",
+            "project": null, "candidates": [], "orig_version_id": null, "versions": [], "chosen": null, "status": "Unavailable",
+            "include": false, "user_set": false, "note": "a note", "required_by": []})).unwrap();
+        e.ident = ident; e.status = status; e.include = include;
+        e.project = Some(cand(name)); e.candidates = if ident == Ident::Guess { vec![cand(name), cand("Other")] } else { vec![] };
+        e.chosen = if versions.is_empty() { None } else { Some(0) }; e.versions = versions;
+        e
+    };
+    let plan = Plan { source: "Test World".into(), source_mc: "1.20.1".into(), source_loader: Some("fabric".into()),
+        target: Target { name: "Test World 1.21".into(), mc: "1.21".into(), loader: Some("fabric".into()) }, warnings: vec!["a warning".into()],
+        entries: vec![
+            mk("Sodium", Status::UpdateRequired, Ident::Hash, vec![v("0.6", "release"), v("0.6.1", "beta")], true),
+            mk("Lithium", Status::Compatible, Ident::Hash, vec![v("0.11", "release")], true),
+            mk("Mystery", Status::Manual, Ident::Guess, vec![], false),
+            mk("Fabric API", Status::Dependency, Ident::Dependency, vec![v("0.100", "release")], true),
+            mk("Old Thing", Status::Unavailable, Ident::Hash, vec![], false),
+            mk("Twice", Status::Conflict, Ident::Hash, vec![v("1", "release")], false),
+        ] };
+    for (theme_mode, filter) in [(theme::ThemeMode::Dark, None), (theme::ThemeMode::Light, Some(Status::Manual))] {
+        app.settings.theme = theme_mode;
+        theme::apply(&ctx, &app.settings);
+        app.mig.plan = Some(plan.clone());
+        app.mig.filter = filter;
+        for step in [Step::Target, Step::Analyzing, Step::Review, Step::Installing, Step::Failed("network down".into())] {
+            app.mig.step = step;
+            run_frames(&mut app, &ctx, 2);
+        }
+        app.mig.report = Some(Report { source: "Test World".into(), name: "Test World 1.21".into(), mc: "1.21".into(), loader: Some("fabric".into()),
+            migrated: 2, dependencies: 1, unavailable: 1, skipped: 1, failed: 0, ..Default::default() });
+        app.mig.step = Step::Done;
+        app.mig.show_report = true;
+        run_frames(&mut app, &ctx, 2);
+    }
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn shared_storage_tab_asks_before_sharing() {
+    use stclient::shared::{self, Config};
+    let paths = data_dir("storage");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    for n in ["Old", "New"] { stclient::instance::Instance::create(&paths, n, if n == "Old" { "1.20.1" } else { "1.21" }, 2048).unwrap(); }
+    std::fs::create_dir_all(paths.root.join("instances/Old/game/saves/W")).unwrap();
+    std::fs::write(paths.root.join("instances/Old/game/saves/W/level.dat"), "w").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.go(Section::Settings);
+    app.set.tab = set_page::Tab::SharedStorage;
+    // the tab loads its status in the background
+    for _ in 0..50 {
+        run_frames(&mut app, &ctx, 1);
+        while let Ok(m) = app.rx.try_recv() { app.handle(m); }
+        if app.set.storage.stats.is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(app.set.storage.stats.is_some(), "status loaded");
+    app.set.storage.expanded = Some("saves".into());
+    run_frames(&mut app, &ctx, 2);
+    // switching Worlds on asks first, and warns that the versions differ
+    let mut new = app.set.storage.cfg.clone().unwrap();
+    new.entries.iter_mut().find(|e| e.id == "saves").unwrap().enabled = true;
+    crate::pages::storage::change_for_test(&mut app, new);
+    let c = app.confirm.as_ref().expect("a confirmation is shown");
+    assert!(c.body.contains("damage"), "version warning shown: {}", c.body);
+    assert!(!paths.root.join("shared-storage.json").exists(), "nothing happens before confirming");
+    // confirm: shared
+    let run = app.confirm.take().unwrap().run.unwrap();
+    run(&mut app, String::new());
+    for _ in 0..100 {
+        while let Ok(m) = app.rx.try_recv() { app.handle(m); }
+        if !app.set.storage.working { break; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let cfg = Config::load(&paths);
+    assert!(cfg.get("saves").unwrap().enabled);
+    assert!(shared::is_link(&paths.root.join("instances/New/game/saves")));
+    assert!(paths.root.join("instances/New/game/saves/W/level.dat").exists(), "New sees Old's world");
+    run_frames(&mut app, &ctx, 2);
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn chat_messages_show_sender_and_have_right_click_menus() {
+    let paths = data_dir("chatmenu");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.set_me(Some(staff_me()));
+    fill_samples(&mut app);
+    for group in [false, true] {
+        app.social.open_conv = Some(if group { "c2" } else { "c1" }.into());
+        if group {
+            app.social.msgs = vec![
+                json!({"id": "g1", "body": "hey all", "created_at": "2026-12-01T10:00:00+00:00", "sender": {"id": "id-Alex", "username": "Alex"}}),
+                json!({"id": "g2", "body": "same group", "created_at": "2026-12-01T10:01:00+00:00", "sender": {"id": "id-Alex", "username": "Alex"}}),
+                json!({"id": "g3", "body": "hi", "created_at": "2026-12-01T10:02:00+00:00", "sender": {"id": "id-Carol", "username": "Carol"}}),
+            ];
+        }
+        let first = if group { "g1" } else { "m1" };
+        app.go(Section::Social);
+        app.social.tab = social::Tab::Chats;
+        app.social.dirty = false;
+        app.social.last_msgs = Some(std::time::Instant::now());
+        run_frames(&mut app, &ctx, 3);
+        // the first message of a group shows the sender's picture; the next one from them does not
+        let drawn = |ctx: &egui::Context, k: &str| ctx.data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(("test-hook", k)))).is_some();
+        assert!(drawn(&ctx, &format!("avatar-{first}")), "sender picture shown (group: {group})");
+        if group { assert!(!drawn(&ctx, "avatar-g2"), "grouped message has no second header"); assert!(drawn(&ctx, "avatar-g3")); }
+        // right-click the message, then View profile
+        assert!(press_hooked(&mut app, &ctx, &format!("msg-{first}"), egui::PointerButton::Secondary));
+        assert!(click_hooked(&mut app, &ctx, "msg-menu-profile"), "View profile in the message menu (group: {group})");
+        run_frames(&mut app, &ctx, 1);
+        assert!(app.social.tab == social::Tab::Profile, "profile opened (group: {group})");
+        // right-click the picture: the person menu
+        app.social.tab = social::Tab::Chats;
+        app.social.dirty = false;
+        ctx.data_mut(|d| d.remove::<(egui::Rect, egui::Id)>(egui::Id::new(("test-hook", "sender-menu-copy"))));
+        assert!(press_hooked(&mut app, &ctx, &format!("avatar-{first}"), egui::PointerButton::Secondary));
+        run_frames(&mut app, &ctx, 1);
+        assert!(drawn(&ctx, "sender-menu-copy"), "person menu opened from the picture (group: {group})");
+        assert!(click_hooked(&mut app, &ctx, "sender-menu-copy"), "Copy username works (group: {group})");
+    }
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+/// Draws every page at the smallest, default and a large window size, in each navigation layout,
+/// and fails if any two pieces of text are drawn on top of each other.
+#[test]
+fn no_text_is_drawn_over_other_text() {
+    let paths = data_dir("overlap");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    stclient::instance::Instance::create(&paths, "Test World", "1.20.1", 2048).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.set_me(Some(staff_me()));
+    fill_samples(&mut app);
+    OVERLAPS.with(|o| *o.borrow_mut() = Some(Default::default()));
+    for size in [egui::vec2(860.0, 560.0), egui::vec2(1180.0, 760.0), egui::vec2(1700.0, 1000.0)] {
+        SCREEN.with(|s| s.set(size));
+        for nav in [NavPos::Left, NavPos::Top, NavPos::Right, NavPos::Bottom] {
+            app.settings.nav = nav;
+            theme::apply(&ctx, &app.settings);
+            WHERE.with(|w| *w.borrow_mut() = String::new());
+            every_view(&mut app, &ctx);
+            while let Ok(m) = app.rx.try_recv() { if !matches!(m, Msg::Apply(_)) { app.handle(m); } }
+            fill_samples(&mut app);
+            let tag = format!("{:.0}x{:.0} {nav:?}", size.x, size.y);
+            OVERLAPS.with(|o| {
+                let mut o = o.borrow_mut();
+                let set = o.as_mut().unwrap();
+                let tagged: Vec<String> = set.iter().filter(|l| !l.starts_with('[')).map(|l| format!("[{tag}] {l}")).collect();
+                set.retain(|l| l.starts_with('['));
+                set.extend(tagged);
+            });
+        }
+    }
+    let found = OVERLAPS.with(|o| o.borrow_mut().take().unwrap());
+    SCREEN.with(|s| s.set(egui::vec2(1180.0, 760.0)));
+    let _ = std::fs::remove_dir_all(&paths.root);
+    if !found.is_empty() {
+        let list: Vec<String> = found.into_iter().collect();
+        std::fs::write(std::env::temp_dir().join("stclient-overlaps.txt"), list.join("\n")).ok();
+        panic!("{} overlapping text spot(s):\n{}", list.len(), list.iter().take(80).cloned().collect::<Vec<_>>().join("\n"));
+    }
 }

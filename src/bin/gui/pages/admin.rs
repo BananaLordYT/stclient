@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, RichText};
 use serde_json::{json, Value};
 use widgets::ToastKind;
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
 pub enum Tab { #[default] Dashboard, People, Reports, Applications, Roles, Banners, Logs, System }
 
 #[derive(Default)]
@@ -92,18 +92,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn dashboard(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     let Some(d) = app.admin.dash.clone() else { widgets::skeleton_cards(ui, &p, 2, 80.0); return };
-    ui.horizontal_wrapped(|ui| {
-        for (k, label) in [("users", "Users"), ("online", "Online now"), ("new_users_7d", "New this week"), ("creators", "Creators"), ("library", "Library entries"),
-                           ("open_reports", "Open reports"), ("pending_applications", "Applications"), ("bans", "Active bans")] {
-            widgets::card(&p).show(ui, |ui| {
-                ui.set_min_width(140.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(d[k].as_u64().unwrap_or(0).to_string()).size(26.0).strong());
-                    ui.label(RichText::new(label).color(p.weak));
+    let stats = [("users", "Users"), ("online", "Online now"), ("new_users_7d", "New this week"), ("creators", "Creators"), ("library", "Library entries"),
+                 ("open_reports", "Open reports"), ("pending_applications", "Applications"), ("bans", "Active bans")];
+    // as many equal columns as fit the window
+    let w = ui.available_width();
+    let cols = ((w + 10.0) / 170.0).floor().clamp(1.0, 4.0) as usize;
+    let cw = (w - (cols as f32 - 1.0) * 10.0) / cols as f32;
+    for row in stats.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (k, label) in row {
+                ui.allocate_ui(egui::vec2(cw, 90.0), |ui| {
+                    widgets::card(&p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(d[*k].as_u64().unwrap_or(0).to_string()).size(26.0).strong());
+                        widgets::trunc(ui, RichText::new(*label).color(p.weak));
+                    });
                 });
-            });
-        }
-    });
+            }
+        });
+        ui.add_space(4.0);
+    }
     if ui.button("⟳ Refresh").clicked() { app.admin.dirty = true; }
 }
 
@@ -123,7 +132,7 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
     });
     if !app.admin.suggestions.is_empty() {
         widgets::card(&p).inner_margin(6.0).show(ui, |ui| {
-            ui.set_max_width(260.0);
+            ui.set_max_width(ui.available_width().min(260.0));
             for sug in app.admin.suggestions.clone() {
                 if ui.selectable_label(false, s(&sug, "username")).clicked() {
                     app.admin.query = s(&sug, "username");
@@ -145,13 +154,14 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
             let (_, online, playing) = crate::presence(&prof);
             widgets::avatar(ui, av.as_ref(), &name, 56.0, Some(widgets::status_color(&p, online, playing)));
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                ui.set_max_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&name).size(20.0).strong());
                     if let Some(r) = d["role"].as_object() { ui.label(RichText::new(r.get("name").and_then(|v| v.as_str()).unwrap_or("")).strong().color(p.primary)); }
                     if prof["is_creator"] == true { ui.label(RichText::new("Creator").color(p.ok)); }
                 });
-                ui.label(RichText::new(format!("Joined {} · {} account · {} device(s) · {} reports against", s(&prof, "created_at").get(0..10).unwrap_or(""),
-                    prof["account_kind"].as_str().unwrap_or("minecraft"), d["devices"].as_u64().unwrap_or(0), d["reports_against"].as_u64().unwrap_or(0))).small().color(p.weak));
+                ui.add(egui::Label::new(RichText::new(format!("Joined {} · {} account · {} device(s) · {} reports against", s(&prof, "created_at").get(0..10).unwrap_or(""),
+                    prof["account_kind"].as_str().unwrap_or("minecraft"), d["devices"].as_u64().unwrap_or(0), d["reports_against"].as_u64().unwrap_or(0))).small().color(p.weak)).wrap());
                 if let Some(mc) = prof["mc_name"].as_str() { ui.label(RichText::new(format!("Minecraft: {mc}")).small().color(p.weak)); }
                 if !d["ban"].is_null() {
                     let until = d["ban"]["until"].as_str().map(|u| format!(" until {}", u.get(0..10).unwrap_or(u))).unwrap_or_else(|| " permanently".into());
@@ -169,6 +179,7 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             let self_view = id == app.my_id();
             if d["ban"].is_null() {
+                widgets::fit(ui, 180.0);
                 ui.add(egui::TextEdit::singleline(&mut app.admin.ban_days).hint_text("days (empty = permanent)").desired_width(170.0));
                 if widgets::danger(ui, &p, "Ban").clicked() && !self_view {
                     let days: Option<i32> = app.admin.ban_days.trim().parse().ok();
@@ -214,6 +225,7 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 let cur = d["role"]["id"].as_str().map(String::from);
                 let cur_name = d["role"]["name"].as_str().unwrap_or("No role").to_string();
+                widgets::fit(ui, widgets::combo_w(ui));
                 egui::ComboBox::from_id_salt("setrole").selected_text(cur_name).show_ui(ui, |ui| {
                     let mut choice: Option<Option<String>> = None;
                     if ui.selectable_label(cur.is_none(), "No role").clicked() { choice = Some(None); }
@@ -275,7 +287,8 @@ fn reload_person_later(app: &mut App, id: String) {
 
 fn log_line(app: &App, ui: &mut egui::Ui, l: &Value) {
     let p = app.p;
-    ui.horizontal(|ui| {
+    // long summaries continue on the next line instead of running past the window
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(s(l, "created_at").replace('T', " ").get(0..16).unwrap_or("").to_string()).small().monospace().color(p.weak));
         let summary = l["summary"].as_str().map(String::from).unwrap_or_else(|| format!("{} {}", s(l, "action"), s(l, "target")));
         ui.label(summary);
@@ -470,7 +483,7 @@ fn system(app: &mut App, ui: &mut egui::Ui) {
         app.admin.sys_loaded = true;
     }
     widgets::card(&p).show(ui, |ui| {
-        ui.set_max_width(600.0);
+        ui.set_max_width(ui.available_width().min(600.0));
         ui.label(RichText::new("Announcement").strong());
         ui.label(RichText::new("Shown on everyone's Home page until it expires (at most 1 month). Leave empty to hide.").small().color(p.weak));
         ui.add(egui::TextEdit::multiline(&mut app.admin.sys_announcement).desired_rows(3).desired_width(f32::INFINITY));

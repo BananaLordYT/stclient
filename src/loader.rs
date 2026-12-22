@@ -156,7 +156,7 @@ fn run_installer(java: &Path, jar: &Path, root: &Path) -> Result<()> {
     std::fs::create_dir_all(root)?;
     let lp = root.join("launcher_profiles.json"); // installers refuse to run without it
     if !lp.exists() { std::fs::write(&lp, r#"{"profiles":{},"version":3}"#)?; }
-    let st = Command::new(java).arg("-jar").arg(jar).arg("--installClient").arg(root).status().context("could not start Java")?;
+    let st = crate::hide_console(&mut Command::new(java)).arg("-jar").arg(jar).arg("--installClient").arg(root).status().context("could not start Java")?;
     if !st.success() { bail!("loader installer failed ({st})"); }
     Ok(())
 }

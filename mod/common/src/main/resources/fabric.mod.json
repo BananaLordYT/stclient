@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "stclient_social",
+  "version": "${version}",
+  "name": "STClient Social",
+  "description": "Chat with your STClient friends from inside Minecraft: friends, messages, friend requests and notifications.",
+  "authors": ["STClient"],
+  "contact": { "homepage": "https://stclient.run.place" },
+  "icon": "assets/stclient_social/icon.png",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.stclient.social.mc.Entry"] },
+  "mixins": ["stclient_social.mixins.json"],
+  "depends": { "fabricloader": ">=0.14.0", "minecraft": "${range}", "java": ">=${java}" }
+}

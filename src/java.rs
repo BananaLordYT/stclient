@@ -10,7 +10,7 @@ pub struct JavaInstall {
 const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
 
 fn probe(path: &PathBuf) -> Option<u32> {
-    let out = Command::new(path).arg("-version").output().ok()?;
+    let out = crate::hide_console(Command::new(path).arg("-version")).output().ok()?;
     let s = String::from_utf8_lossy(&out.stderr).into_owned();
     let v = s.split('"').nth(1)?;
     let mut parts = v.split(|c| matches!(c, '.' | '_' | '-' | '+'));

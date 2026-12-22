@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::time::Instant;
 use widgets::ToastKind;
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
 pub enum Tab { #[default] Friends, Chats, Notifications, Settings, /** someone else's profile (not in the tab bar) */ Profile }
 
 #[derive(Default)]
@@ -117,7 +117,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn friends(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut app.social.add_name).hint_text("username").desired_width(200.0));
+        ui.add(egui::TextEdit::singleline(&mut app.social.add_name).hint_text("username").char_limit(32).desired_width(200.0));
         if widgets::primary_if(ui, &p, "Send friend request", app.social.add_name.trim().len() >= 3).clicked() {
             let u = std::mem::take(&mut app.social.add_name);
             app.act("Friend request sent", move |c| async move { c.lock().await.friend_request(u.trim()).await });
@@ -138,8 +138,12 @@ fn friends(app: &mut App, ui: &mut egui::Ui) {
                 let o = other(f);
                 let name = s(&o, "username");
                 person_row(app, ui, &o, |app, ui| {
-                    if widgets::primary(ui, &app.p.clone(), "Accept").clicked() { let n = name.clone(); app.act("Friend added", move |c| async move { c.lock().await.friend_accept(&n).await }); }
-                    if ui.button("Decline").clicked() { let n = name.clone(); app.act("Request declined", move |c| async move { c.lock().await.friend_remove(&n).await }); }
+                    let accept = widgets::primary(ui, &app.p.clone(), "Accept");
+                    widgets::test_hook(ui, "friend-accept", &accept);
+                    if accept.clicked() { let n = name.clone(); app.act("Friend added", move |c| async move { c.lock().await.friend_accept(&n).await }); }
+                    let decline = ui.button("Decline");
+                    widgets::test_hook(ui, "friend-decline", &decline);
+                    if decline.clicked() { let n = name.clone(); app.act("Request declined", move |c| async move { c.lock().await.friend_remove(&n).await }); }
                 });
             }
             ui.add_space(10.0);
@@ -163,7 +167,7 @@ fn friends(app: &mut App, ui: &mut egui::Ui) {
             for f in outgoing {
                 let o = other(f);
                 let name = s(&o, "username");
-                person_row(app, ui, &o, |app, ui| { if ui.button("Cancel").clicked() { let n = name.clone(); app.act("Request cancelled", move |c| async move { c.lock().await.friend_remove(&n).await }); } });
+                person_row(app, ui, &o, |app, ui| { let cancel = ui.button("Cancel"); widgets::test_hook(ui, "friend-cancel", &cancel); if cancel.clicked() { let n = name.clone(); app.act("Request cancelled", move |c| async move { c.lock().await.friend_remove(&n).await }); } });
             }
         }
         if !app.social.blocks.is_empty() {
@@ -213,7 +217,7 @@ fn person_row(app: &mut App, ui: &mut egui::Ui, prof: &Value, actions: impl FnOn
     let p = app.p;
     let (label, online, playing) = presence(prof);
     let name = s(prof, "username");
-    let r = widgets::card(&p).inner_margin(8.0).show(ui, |ui| {
+    let r = widgets::click_frame(ui, widgets::card(&p).inner_margin(8.0), |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             if widgets::avatar(ui, None, &name, 34.0, Some(widgets::status_color(&p, online, playing))).clicked() { open_profile(app, &name); }
@@ -223,7 +227,7 @@ fn person_row(app: &mut App, ui: &mut egui::Ui, prof: &Value, actions: impl FnOn
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| actions(app, ui));
         });
-    }).response.interact(egui::Sense::click());
+    }).response;
     ui.add_space(4.0);
     r
 }
@@ -301,7 +305,7 @@ fn chats(app: &mut App, ui: &mut egui::Ui) {
                 let id = s(c, "id");
                 let title = conv_title(app, c);
                 let sel = app.social.open_conv.as_deref() == Some(&id);
-                let r = ui.add_sized([ui.available_width(), 34.0], egui::SelectableLabel::new(sel, format!("{} {title}", if c["is_group"] == true { "👥" } else { "👤" })));
+                let r = conv_row(app, ui, c, &title, sel);
                 if r.clicked() && !sel {
                     app.social.open_conv = Some(id);
                     app.social.msgs.clear();
@@ -314,13 +318,19 @@ fn chats(app: &mut App, ui: &mut egui::Ui) {
     });
     let Some(cid) = app.social.open_conv.clone() else { widgets::empty_state(ui, &p, "Pick a chat", "Right-click a chat for more options."); return };
     composer(app, ui, &cid);
+    if let Some(row) = app.social.convs.iter().find(|r| r["conversation"]["id"].as_str() == Some(cid.as_str())).cloned() {
+        chat_header(app, ui, &row["conversation"]);
+    }
     egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
         let me = app.my_name();
-        for m in app.social.msgs.clone() {
+        let msgs = app.social.msgs.clone();
+        for (i, m) in msgs.iter().enumerate() {
             let mine = s(&m["sender"], "username") == me;
-            message_bubble(app, ui, &m, mine);
-            ui.add_space(4.0);
+            let head = i == 0 || starts_group(&msgs[i - 1], m);
+            if head && i > 0 { ui.add_space(10.0); }
+            message_row(app, ui, m, mine, head);
         }
+        ui.add_space(6.0);
     });
 }
 
@@ -426,63 +436,281 @@ fn composer(app: &mut App, ui: &mut egui::Ui, cid: &str) {
     });
 }
 
-/// One message. Yours: right-click for Edit / Delete / Copy. Someone else's: left- or right-click
-/// for Delete for me / Report / Copy. The sender and time sit in a small line above the text.
-fn message_bubble(app: &mut App, ui: &mut egui::Ui, m: &Value, mine: bool) {
+/// Messages from the same person within 7 minutes share one header, like Discord.
+fn starts_group(prev: &Value, m: &Value) -> bool {
+    if s(&prev["sender"], "username") != s(&m["sender"], "username") { return true; }
+    let t = |v: &Value| v["created_at"].as_str().and_then(crate::iso_to_epoch);
+    match (t(prev), t(m)) { (Some(a), Some(b)) => b.saturating_sub(a) > 7 * 60, _ => true }
+}
+
+/// "Today at 14:05" / "Yesterday at 09:12" / "2026-12-01 14:05", in local time.
+fn stamp(t: &str) -> String {
+    let Some(e) = crate::iso_to_epoch(t) else { return String::new() };
+    let off = local_offset();
+    let local = e as i64 + off;
+    let now = crate::now_secs() as i64 + off;
+    let (day, today) = (local.div_euclid(86400), now.div_euclid(86400));
+    let hm = format!("{:02}:{:02}", local.rem_euclid(86400) / 3600, local.rem_euclid(3600) / 60);
+    match today - day {
+        0 => format!("Today at {hm}"),
+        1 => format!("Yesterday at {hm}"),
+        _ => { let (y, mo, d) = civil(day); format!("{y}-{mo:02}-{d:02} {hm}") }
+    }
+}
+
+/// Short time for the hover gutter of grouped messages.
+fn clock(t: &str) -> String {
+    let Some(e) = crate::iso_to_epoch(t) else { return String::new() };
+    let l = e as i64 + local_offset();
+    format!("{:02}:{:02}", l.rem_euclid(86400) / 3600, l.rem_euclid(3600) / 60)
+}
+
+/// Seconds east of UTC, read once from the system (`date +%z`; Windows: tzutil bias via PowerShell is overkill, so UTC there).
+fn local_offset() -> i64 {
+    static OFF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| {
+        #[cfg(unix)]
+        if let Ok(o) = std::process::Command::new("date").arg("+%z").output() {
+            let z = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if z.len() == 5 {
+                let sign = if z.starts_with('-') { -1 } else { 1 };
+                if let (Ok(h), Ok(m)) = (z[1..3].parse::<i64>(), z[3..5].parse::<i64>()) { return sign * (h * 3600 + m * 60); }
+            }
+        }
+        0
+    })
+}
+
+/// Days since 1970-01-01 -> (year, month, day).
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// The colour a name is drawn in: the same for a person everywhere.
+fn name_color(p: &crate::theme::Palette, name: &str, mine: bool) -> Color32 {
+    if mine { return p.primary; }
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let hue = (h % 360) as f32 / 360.0;
+    egui::ecolor::Hsva::new(hue, 0.55, if p.dark { 0.95 } else { 0.6 }, 1.0).into()
+}
+
+/// A person's avatar (their uploaded picture when they have one).
+fn person_avatar(app: &mut App, ui: &mut egui::Ui, prof: &Value, size: f32) -> egui::Response {
+    let name = s(prof, "username");
+    let id = s(prof, "id");
+    let tex = if id.is_empty() { None } else { app.profile_image(&id, "avatar", prof["avatar_id"].as_str()) };
+    widgets::avatar(ui, tex.as_ref(), &name, size, None)
+}
+
+/// Right-click on someone's name or picture.
+fn sender_menu(app: &mut App, ui: &mut egui::Ui, name: &str, mine: bool) {
+    if mine {
+        if ui.button("👤 View my profile").clicked() { open_profile(app, name); ui.close_menu(); }
+        if ui.button("✏ Edit my profile").clicked() { app.social.tab = Tab::Settings; app.social.viewing = None; app.social.dirty = true; ui.close_menu(); }
+    } else {
+        if ui.button("💬 Message").clicked() { start_dm(app, name); ui.close_menu(); }
+        let f = is_friend(app, name);
+        person_menu(app, ui, name, f);
+    }
+    ui.separator();
+    let cu = ui.button("📋 Copy username");
+    widgets::test_hook(ui, "sender-menu-copy", &cu);
+    if cu.clicked() { ui.ctx().copy_text(name.to_string()); ui.close_menu(); }
+}
+
+/// One chat in the list on the left: avatar (the other person, or a group badge) and name.
+fn conv_row(app: &mut App, ui: &mut egui::Ui, c: &Value, title: &str, sel: bool) -> egui::Response {
     let p = app.p;
-    let from = s(&m["sender"], "username");
-    let id = s(m, "id");
-    let body = s(m, "body");
-    let layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
-    ui.with_layout(layout, |ui| {
-        let editing = app.social.editing.as_deref() == Some(id.as_str());
-        let fill = if mine { if editing { p.primary.gamma_multiply(0.7) } else { p.primary } } else { p.card };
-        let weak = if mine { Color32::from_white_alpha(190) } else { p.weak };
-        let r = egui::Frame::none().fill(fill).rounding(10.0).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 5.0, bottom: 7.0 }).show(ui, |ui| {
-            ui.set_max_width(420.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if !mine && ui.add(egui::Label::new(RichText::new(&from).size(11.0).strong().color(p.primary)).sense(egui::Sense::click())).clicked() { open_profile(app, &from); }
-                let mut t = ago(&s(m, "created_at"));
-                if m["edited_at"].is_string() { t.push_str(" · edited"); }
-                ui.label(RichText::new(t).size(10.0).color(weak));
+    let fill = if sel { p.primary.gamma_multiply(0.25) } else { Color32::TRANSPARENT };
+    let r = widgets::click_frame(ui, egui::Frame::none().fill(fill).rounding(6.0).inner_margin(egui::Margin::symmetric(6.0, 4.0)), |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if c["is_group"] == true {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 16.0, p.secondary);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "👥", egui::FontId::proportional(15.0), Color32::WHITE);
+            } else {
+                let me = app.my_name();
+                let other = c["members"].as_array().into_iter().flatten().map(|m| m["user"].clone()).find(|u| u["username"].as_str() != Some(me.as_str()))
+                    .unwrap_or_else(|| json!({"username": title}));
+                person_avatar(app, ui, &other, 32.0);
+            }
+            ui.vertical(|ui| {
+                ui.add_space(2.0);
+                ui.label(RichText::new(title).strong().color(if sel { p.text } else { p.text.gamma_multiply(0.85) }));
+                if c["is_group"] == true {
+                    let n = c["members"].as_array().map_or(0, |m| m.len());
+                    ui.label(RichText::new(format!("{n} members")).small().color(p.weak));
+                }
             });
-            if m["file_id"].is_string() { attachment(app, ui, m, mine); }
-            if !body.is_empty() { ui.add(egui::Label::new(RichText::new(&body).color(if mine { Color32::WHITE } else { p.text })).wrap()); }
-        }).response.interact(egui::Sense::click()).on_hover_cursor(if mine { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand });
-        let menu = |app: &mut App, ui: &mut egui::Ui| {
-            if mine {
-                if ui.button("✏ Edit").clicked() { app.social.editing = Some(id.clone()); app.social.draft = body.clone(); ui.close_menu(); }
-                if ui.button("📋 Copy").clicked() { ui.ctx().copy_text(body.clone()); ui.close_menu(); }
-                if ui.button("🗑 Delete").clicked() {
-                    let mid = id.clone();
-                    app.ask("Delete message?", "It is deleted for everyone in this chat.", "Delete", true, None, move |a, _| {
-                        let m2 = mid.clone();
-                        a.cm("Delete", move |c| async move { c.lock().await.delete_message(&m2).await }, move |a, ()| { a.social.msgs.retain(|x| x["id"].as_str() != Some(mid.as_str())); load_msgs(a); });
+        });
+    }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.add_space(2.0);
+    r
+}
+
+/// The bar above the messages: who the chat is with, and the group's members.
+fn chat_header(app: &mut App, ui: &mut egui::Ui, c: &Value) {
+    let p = app.p;
+    let title = conv_title(app, c);
+    let me = app.my_name();
+    egui::TopBottomPanel::top("chat-head").frame(egui::Frame::none().inner_margin(egui::Margin { bottom: 6.0, ..Default::default() })).show_inside(ui, |ui| {
+        ui.horizontal(|ui| {
+            if c["is_group"] == true {
+                let members = c["members"].as_array().cloned().unwrap_or_default();
+                // the title gets at most half the bar; the pictures that fit follow, then "+N"
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() * 0.5).max(80.0));
+                    widgets::trunc(ui, RichText::new(format!("👥 {title}")).size(16.0).strong());
+                });
+                ui.add_space(8.0);
+                let step = 22.0 + ui.spacing().item_spacing.x;
+                let room = ((ui.available_width() - 44.0) / step).floor().max(0.0) as usize;
+                let shown = if members.len() <= room + 1 && members.len() as f32 * step <= ui.available_width() { members.len() } else { room };
+                for m in members.iter().take(shown) {
+                    let u = &m["user"];
+                    let name = s(u, "username");
+                    let r = person_avatar(app, ui, u, 22.0).on_hover_text(&name);
+                    if r.clicked() { open_profile(app, &name); }
+                    let mine = name == me;
+                    r.context_menu(|ui| sender_menu(app, ui, &name, mine));
+                }
+                if shown < members.len() {
+                    let rest: Vec<String> = members[shown..].iter().map(|m| s(&m["user"], "username")).collect();
+                    let chip = widgets::subtle(&p).inner_margin(egui::Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
+                        ui.label(RichText::new(format!("+{}", rest.len())).small().strong());
+                    }).response.interact(egui::Sense::click());
+                    let chip = chip.on_hover_text(format!("{} more: click to see everyone", rest.len()));
+                    let pop = ui.id().with("more-members");
+                    if chip.clicked() { ui.memory_mut(|m| m.toggle_popup(pop)); }
+                    egui::popup::popup_below_widget(ui, pop, &chip, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                        ui.set_min_width(160.0);
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            for n in &rest { if ui.button(n).clicked() { open_profile(app, n); ui.memory_mut(|m| m.close_popup()); } }
+                        });
                     });
-                    ui.close_menu();
                 }
             } else {
-                if ui.button("🗑 Delete for me").clicked() {
-                    let mid = id.clone();
-                    app.ask("Delete for you?", "The message is hidden for you only. Others in the chat still see it.", "Delete for me", true, None, move |a, _| {
-                        let m2 = mid.clone();
-                        a.cm("Delete for me", move |c| async move { c.lock().await.hide_message(&m2).await }, move |a, ()| a.social.msgs.retain(|x| x["id"].as_str() != Some(mid.as_str())));
-                    });
-                    ui.close_menu();
-                }
-                if ui.button("⚑ Report").clicked() { app.report = Some(("message".into(), id.clone(), format!("message from {from}"))); ui.close_menu(); }
-                if ui.button("📋 Copy").clicked() { ui.ctx().copy_text(body.clone()); ui.close_menu(); }
+                let other = c["members"].as_array().into_iter().flatten().map(|m| m["user"].clone()).find(|u| u["username"].as_str() != Some(me.as_str()))
+                    .unwrap_or_else(|| json!({"username": title}));
+                let r = person_avatar(app, ui, &other, 26.0);
+                let n = ui.add(egui::Label::new(RichText::new(&title).size(16.0).strong()).sense(egui::Sense::click()));
+                if r.clicked() || n.clicked() { open_profile(app, &title); }
+                r.context_menu(|ui| sender_menu(app, ui, &title, false));
+                n.context_menu(|ui| sender_menu(app, ui, &title, false));
             }
-        };
-        if !mine {
-            let pop = ui.make_persistent_id(("msg-menu", &id));
-            if r.clicked() { ui.memory_mut(|mem| mem.toggle_popup(pop)); }
-            egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClick, |ui| { ui.set_min_width(150.0); menu(app, ui) });
-        }
-        r.context_menu(|ui| menu(app, ui));
+        });
+        ui.add(egui::Separator::default().spacing(4.0));
     });
+    let _ = p;
+}
+
+/// One message, Discord style: the first of a group shows the sender's picture, name and time;
+/// the rest line up under it. Right-click the message for Copy / Edit / Delete / Report and the
+/// person's options; right-click the picture or name for the person's options.
+fn message_row(app: &mut App, ui: &mut egui::Ui, m: &Value, mine: bool, head: bool) {
+    let p = app.p;
+    let sender = m["sender"].clone();
+    let from = s(&sender, "username");
+    let id = s(m, "id");
+    let body = s(m, "body");
+    let created = s(m, "created_at");
+    let editing = app.social.editing.as_deref() == Some(id.as_str());
+    const GUTTER: f32 = 52.0;
+    let hover_id = ui.make_persistent_id(("msg-hover", &id));
+    let hovered = ui.ctx().data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
+    let fill = if editing { p.primary.gamma_multiply(0.15) } else if hovered { p.card } else { Color32::TRANSPARENT };
+    let r = widgets::click_frame(ui, egui::Frame::none().fill(fill).rounding(4.0).inner_margin(egui::Margin { left: 4.0, right: 8.0, top: if head { 4.0 } else { 1.0 }, bottom: 1.0 }), |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if head {
+                ui.add_space(4.0);
+                let av = person_avatar(app, ui, &sender, 40.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if av.clicked() { open_profile(app, &from); }
+                widgets::test_hook(ui, &format!("avatar-{id}"), &av);
+                av.context_menu(|ui| sender_menu(app, ui, &from, mine));
+                ui.add_space(GUTTER - 44.0);
+            } else {
+                ui.allocate_ui_with_layout(egui::vec2(GUTTER, 16.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.set_min_width(GUTTER);
+                    if hovered { ui.label(RichText::new(clock(&created)).size(9.5).color(p.weak)); }
+                });
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if head {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let n = ui.add(egui::Label::new(RichText::new(&from).strong().color(name_color(&p, &from, mine))).sense(egui::Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if n.clicked() { open_profile(app, &from); }
+                        n.context_menu(|ui| sender_menu(app, ui, &from, mine));
+                        ui.label(RichText::new(stamp(&created)).size(10.5).color(p.weak)).on_hover_text(ago(&created));
+                    });
+                }
+                if m["file_id"].is_string() { attachment(app, ui, m, false); }
+                if !body.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add(egui::Label::new(RichText::new(&body).color(p.text)).wrap());
+                        if m["edited_at"].is_string() { ui.label(RichText::new("(edited)").size(10.0).color(p.weak)); }
+                    });
+                }
+            });
+        });
+    }).response;
+    let hot = r.hovered() || r.context_menu_opened();
+    ui.ctx().data_mut(|d| d.insert_temp(hover_id, hot));
+    widgets::test_hook(ui, &format!("msg-{id}"), &r);
+    let menu = |app: &mut App, ui: &mut egui::Ui| {
+        ui.set_min_width(170.0);
+        if !body.is_empty() && ui.button("📋 Copy text").clicked() { ui.ctx().copy_text(body.clone()); ui.close_menu(); }
+        if mine {
+            if !body.is_empty() && ui.button("✏ Edit message").clicked() { app.social.editing = Some(id.clone()); app.social.draft = body.clone(); ui.close_menu(); }
+            if ui.button(RichText::new("🗑 Delete message").color(p.danger)).clicked() {
+                let mid = id.clone();
+                app.ask("Delete message?", "It is deleted for everyone in this chat.", "Delete", true, None, move |a, _| {
+                    let m2 = mid.clone();
+                    a.cm("Delete", move |c| async move { c.lock().await.delete_message(&m2).await }, move |a, ()| { a.social.msgs.retain(|x| x["id"].as_str() != Some(mid.as_str())); load_msgs(a); });
+                });
+                ui.close_menu();
+            }
+        } else {
+            if ui.button("🗑 Delete for me").clicked() {
+                let mid = id.clone();
+                app.ask("Delete for you?", "The message is hidden for you only. Others in the chat still see it.", "Delete for me", true, None, move |a, _| {
+                    let m2 = mid.clone();
+                    a.cm("Delete for me", move |c| async move { c.lock().await.hide_message(&m2).await }, move |a, ()| a.social.msgs.retain(|x| x["id"].as_str() != Some(mid.as_str())));
+                });
+                ui.close_menu();
+            }
+            if ui.button("⚑ Report message").clicked() { app.report = Some(("message".into(), id.clone(), format!("message from {from}"))); ui.close_menu(); }
+        }
+        ui.separator();
+        ui.label(RichText::new(&from).small().strong().color(p.weak));
+        if mine { if ui.button("👤 View my profile").clicked() { open_profile(app, &from); ui.close_menu(); } }
+        else {
+            let vp = ui.button("👤 View profile");
+            widgets::test_hook(ui, "msg-menu-profile", &vp);
+            if vp.clicked() { open_profile(app, &from); ui.close_menu(); }
+            if ui.button("💬 Message").clicked() { start_dm(app, &from); ui.close_menu(); }
+            if !is_friend(app, &from) && ui.button("➕ Add friend").clicked() {
+                let n = from.clone();
+                app.act("Friend request sent", move |c| async move { c.lock().await.friend_request(&n).await });
+                ui.close_menu();
+            }
+        }
+    };
+    r.context_menu(|ui| menu(app, ui));
 }
 
 fn note_text(n: &Value) -> String {
@@ -514,14 +742,14 @@ fn notifications(app: &mut App, ui: &mut egui::Ui) {
         if app.social.notes.is_empty() { widgets::empty_state(ui, &p, "No notifications", ""); }
         for n in app.social.notes.clone() {
             let unread = n["read"] == false;
-            let r = widgets::card(&p).inner_margin(10.0).fill(if unread { p.primary.gamma_multiply(0.08) } else { p.card }).show(ui, |ui| {
+            let r = widgets::click_frame(ui, widgets::card(&p).inner_margin(10.0).fill(if unread { p.primary.gamma_multiply(0.08) } else { p.card }), |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if unread { ui.label(RichText::new("•").color(p.primary)); }
                     ui.label(RichText::new(note_text(&n)).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(ago(&s(&n, "created_at"))).small().color(p.weak)));
                 });
-            }).response.interact(egui::Sense::click());
+            }).response;
             if r.clicked() {
                 let id = s(&n, "id");
                 if unread { app.cm("", move |c| async move { c.lock().await.mark_notification_read(&id).await }, |a, ()| { a.social.dirty = true; a.poll_counts(); }); }
@@ -608,7 +836,7 @@ fn own_editor(app: &mut App, ui: &mut egui::Ui) {
         app.social.edit_loaded = true;
     }
     widgets::card(&p).show(ui, |ui| {
-        ui.set_max_width(620.0);
+        ui.set_max_width(ui.available_width().min(620.0));
         ui.label(RichText::new("Edit profile").strong());
         ui.horizontal(|ui| {
             if ui.button("Change picture…").clicked() { upload_image(app, false); }
@@ -638,7 +866,7 @@ fn privacy(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     let me = app.me.clone().unwrap_or(Value::Null);
     widgets::card(&p).show(ui, |ui| {
-        ui.set_max_width(520.0);
+        ui.set_max_width(ui.available_width().min(520.0));
         ui.label(RichText::new("Who can message me").strong());
         let mut friends_only = me["friends_only_messages"] == true;
         let before = friends_only;
@@ -659,6 +887,11 @@ fn privacy(app: &mut App, ui: &mut egui::Ui) {
         ui.radio_value(&mut fr, "none".to_string(), "No one");
         ui.label(RichText::new("“No one” only stops incoming requests. You can still send requests yourself.").small().color(p.weak));
         if fr != b2 { patch(app, json!({"friend_requests": fr})); }
+    });
+    ui.add_space(8.0);
+    widgets::card(&p).show(ui, |ui| {
+        ui.set_max_width(ui.available_width().min(520.0));
+        super::settings::social_mod_toggle(app, ui);
     });
 }
 
@@ -698,7 +931,7 @@ fn attachment(app: &mut App, ui: &mut egui::Ui, m: &Value, mine: bool) {
         }
     } else {
         let col = if mine { Color32::WHITE } else { p.text };
-        let r = egui::Frame::none().fill(Color32::from_black_alpha(40)).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+        let r = widgets::click_frame(ui, egui::Frame::none().fill(Color32::from_black_alpha(40)).rounding(6.0).inner_margin(8.0), |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("📄").size(20.0));
                 ui.vertical(|ui| {
@@ -707,7 +940,7 @@ fn attachment(app: &mut App, ui: &mut egui::Ui, m: &Value, mine: bool) {
                 });
                 ui.label(RichText::new("⬇").size(16.0).color(col));
             });
-        }).response.interact(egui::Sense::click());
+        }).response;
         if r.on_hover_text("Save this file").clicked() { save_attachment(app, &id, &name); }
     }
 }
@@ -729,22 +962,25 @@ fn friend_card(app: &mut App, ui: &mut egui::Ui, o: &Value, w: f32) {
     let (label, online, playing) = presence(o);
     let game = app.social.games.get(&id).cloned().filter(|_| online);
     let server = game.as_ref().and_then(|g| g["server"].as_str().map(String::from)).filter(|_| playing);
-    let r = widgets::card(&p).inner_margin(12.0).show(ui, |ui| {
+    let r = widgets::click_frame(ui, widgets::card(&p).inner_margin(12.0), |ui| {
         ui.set_width(w - 24.0);
         ui.set_min_height(150.0);
+        // the card sits in a row of cards: stack its own contents top to bottom
+        ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let av = app.profile_image(&id, "avatar", o["avatar_id"].as_str());
             if widgets::avatar(ui, av.as_ref(), &name, 46.0, Some(widgets::status_color(&p, online, playing))).clicked() { open_profile(app, &name); }
-            ui.vertical(|ui| {
-                ui.label(RichText::new(&name).strong().size(15.0));
-                ui.label(RichText::new(&label).small().color(if playing { p.primary } else if online { p.ok } else { p.weak }));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            widgets::row_with_actions(ui, egui::Align::Min, |ui| {
                 widgets::dots_menu(ui, |ui| person_menu(app, ui, &name, true));
+            }, |ui| {
+                ui.vertical(|ui| {
+                    widgets::trunc(ui, RichText::new(&name).strong().size(15.0));
+                    widgets::trunc(ui, RichText::new(&label).small().color(if playing { p.primary } else if online { p.ok } else { p.weak }));
+                });
             });
         });
         if let Some(st) = o["custom_status"].as_str().filter(|x| !x.trim().is_empty()) {
-            ui.label(RichText::new(format!("“{st}”")).italics().small());
+            ui.add(egui::Label::new(RichText::new(format!("“{st}”")).italics().small()).wrap());
         }
         ui.add_space(4.0);
         if let Some(srv) = &server {
@@ -752,14 +988,15 @@ fn friend_card(app: &mut App, ui: &mut egui::Ui, o: &Value, w: f32) {
             widgets::subtle(&p).inner_margin(8.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("🎮 {srv}")).strong());
-                        if !g.is_empty() { ui.label(RichText::new(format!("Minecraft {g}")).small().color(p.weak)); }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::row_with_actions(ui, egui::Align::Center, |ui| {
                         if widgets::primary(ui, &p, "Join").on_hover_text(if app.playing.is_some() { "Switch your running game to their server" } else { "Start Minecraft straight into their server" }).clicked() {
                             join_friend(app, srv.clone(), g.to_string());
                         }
+                    }, |ui| {
+                        ui.vertical(|ui| {
+                            widgets::trunc(ui, RichText::new(format!("🎮 {srv}")).strong()).on_hover_text(srv.as_str());
+                            if !g.is_empty() { widgets::trunc(ui, RichText::new(format!("Minecraft {g}")).small().color(p.weak)); }
+                        });
                     });
                 });
             });
@@ -779,7 +1016,8 @@ fn friend_card(app: &mut App, ui: &mut egui::Ui, o: &Value, w: f32) {
         }
         ui.add_space(4.0);
         if ui.button("💬 Message").clicked() { start_dm(app, &name); }
-    }).response.interact(egui::Sense::click());
+        });
+    }).response;
     r.context_menu(|ui| person_menu(app, ui, &name, true));
 }
 

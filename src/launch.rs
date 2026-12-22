@@ -96,6 +96,7 @@ pub fn build_command(paths: &Paths, inst: &Instance, meta: &VersionMeta, acct: &
     };
 
     let mut cmd = Command::new(java);
+    crate::hide_console(&mut cmd);
     cmd.current_dir(&game_dir)
         .arg(format!("-Xms{}M", inst.min_ram_mb))
         .arg(format!("-Xmx{}M", inst.max_ram_mb))
@@ -154,6 +155,8 @@ pub struct LaunchOpts {
     /// Receives the game's output line by line.
     pub output: Option<SharedOutput>,
     pub quick_play: Option<QuickPlay>,
+    /// Keep the STClient Social mod in Fabric/Quilt instances (Some(false) removes it, None leaves mods alone).
+    pub social_mod: Option<bool>,
 }
 
 /// What happened when the game exited.
@@ -230,6 +233,7 @@ pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str
     if !settings.jvm_args.trim().is_empty() && inst.jvm_args.is_empty() {
         // must come before the main class, so rebuild with them in front
         let mut c = Command::new(&java);
+        crate::hide_console(&mut c);
         c.current_dir(inst.game_dir(paths));
         c.args(settings.jvm_args.split_whitespace());
         c.args(cmd.get_args());
@@ -247,6 +251,19 @@ pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str
         None => {}
     }
     if opts.kill.load(Ordering::SeqCst) { anyhow::bail!("stopped before the game started"); }
+    // the STClient Social mod (never blocks the game: a failure is only logged)
+    match opts.social_mod {
+        Some(true) if crate::social_mod::supported(&inst) => match tokio::time::timeout(std::time::Duration::from_secs(20), crate::social_mod::ensure(paths, http, &inst)).await {
+            Ok(Ok(Some(p))) => eprintln!("STClient Social mod: {}", p.display()),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => eprintln!("STClient Social mod not installed: {e:#}"),
+            Err(_) => eprintln!("STClient Social mod not installed: timed out"),
+        },
+        Some(false) => crate::social_mod::remove(paths, &inst),
+        _ => {}
+    }
+    // Shared Storage: check/repair links and copy in copy-synced files
+    crate::shared::before_launch(paths, &inst.name);
     let started = std::time::Instant::now();
     let started_at = std::time::SystemTime::now();
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -290,6 +307,9 @@ pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
     for r in readers { let _ = r.join(); }
+    crate::shared::after_exit(paths, &inst.name);
+    // the STClient Social mod's sign-in ends with the game
+    crate::community::remove_game_session(&inst.game_dir(paths));
     let secs = started.elapsed().as_secs();
     let _ = Instance::add_playtime(paths, &inst.name, secs);
     let seen = tracker.lock().map(|t| t.servers.clone()).unwrap_or_default();

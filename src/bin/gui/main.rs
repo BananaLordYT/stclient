@@ -114,6 +114,8 @@ pub struct App {
     pub section: Section,
     section_changed: f64,
     pub me: Option<Value>,
+    /// Counts account changes, so a slow profile load can't undo a newer sign-in or sign-out.
+    pub me_gen: u64,
     pub sys: Value,
     pub online: Option<bool>,
     pub counts: Counts,
@@ -140,6 +142,7 @@ pub struct App {
     discord_sent: Option<Option<stclient::discord::Activity>>,
     pub likes: pages::likes::State,
     pub inst: pages::instances::State,
+    pub mig: pages::migrate::State,
     pub content: pages::content::State,
     pub lib: pages::library::State,
     pub social: pages::social::State,
@@ -150,6 +153,8 @@ pub struct App {
     /// Last re-read of the STClient profile (role changes apply without a restart).
     last_me: Instant,
     last_beat: Instant,
+    /// Last time the running game got a fresh sign-in for the STClient Social mod.
+    pub last_handoff: Option<Instant>,
     last_online: Instant,
     healthy_marked: bool,
     started: Instant,
@@ -241,6 +246,7 @@ impl App {
             section: Section::Home,
             section_changed: 0.0,
             me: None,
+            me_gen: 0,
             sys: json!({}),
             online: None,
             counts: Counts::default(),
@@ -251,11 +257,12 @@ impl App {
             update: UpdateUi { staged: updater::staged(&paths), ..Default::default() },
             confirm: None, report: None, report_reason: String::new(),
             wizard,
-            home: Default::default(), game: Default::default(), realtime: None, live: false, discord: None, discord_sent: None, likes: Default::default(), inst: Default::default(), content: Default::default(), lib: Default::default(),
+            home: Default::default(), game: Default::default(), realtime: None, live: false, discord: None, discord_sent: None, likes: Default::default(), inst: Default::default(), mig: Default::default(), content: Default::default(), lib: Default::default(),
             social: Default::default(), admin: Default::default(), set: Default::default(),
             session_started: None,
             last_counts: Instant::now() - Duration::from_secs(60),
             last_me: Instant::now(),
+            last_handoff: None,
             last_beat: Instant::now(),
             last_online: Instant::now() - Duration::from_secs(600),
             healthy_marked: false,
@@ -487,6 +494,7 @@ impl App {
     /// Loads the STClient profile if a session exists; `force` re-signs-in with the Microsoft account.
     pub fn connect_community(&mut self, force_microsoft: bool) {
         let (p, h) = (self.paths.clone(), self.http.clone());
+        let gen = self.me_gen;
         self.cm("", move |c| async move {
             let mut g = c.lock().await;
             if force_microsoft {
@@ -500,13 +508,17 @@ impl App {
             let st = g.device_check().await;
             if let Ok(st) = &st { if st["banned"] == true { let _ = g.sign_out().await; anyhow::bail!("this account or device is banned"); } }
             Ok(Some(g.me().await?))
-        }, |a, me: Option<Value>| a.set_me(me));
+        }, move |a, me: Option<Value>| {
+            // the account changed while this was loading (signed in or out meanwhile): keep that
+            if a.me_gen == gen { a.set_me(me); }
+        });
     }
 
     pub fn set_me(&mut self, me: Option<Value>) {
         if let Some(m) = &me { self.log(format!("STClient account: {}", s(m, "username"))); }
         let signed = me.is_some();
         self.me = me;
+        self.me_gen += 1;
         self.session_started = Some(chrono_now_iso());
         self.admin.dirty = true;
         self.social.dirty = true;
@@ -520,7 +532,11 @@ impl App {
             let mut g = c.lock().await;
             let _ = g.set_status("offline", None).await;
             g.sign_out().await
-        }, |a, ()| { a.set_me(None); a.toast(ToastKind::Info, "Signed out of STClient"); });
+        }, |a, ()| {
+            if let Some(n) = a.playing.clone() { stclient::community::remove_game_session(&Instance::dir(&a.paths, &n).join("game")); }
+            a.set_me(None);
+            a.toast(ToastKind::Info, "Signed out of STClient");
+        });
     }
 
     pub fn send_presence(&self) {
@@ -537,6 +553,23 @@ impl App {
                 let _ = g.set_game_presence(server.as_deref(), game.as_deref()).await;
                 Msg::Many(vec![])
             }
+        });
+    }
+
+    /// Keeps the running game's STClient Social mod signed in: writes a short-lived token into the
+    /// game folder (rewritten every 5 minutes, removed when the game exits or on sign-out).
+    pub fn hand_off_session(&mut self) {
+        self.last_handoff = Some(Instant::now());
+        let Some(name) = self.playing.clone() else { return };
+        let dir = Instance::dir(&self.paths, &name).join("game");
+        let c = self.community.clone();
+        self.spawn(async move {
+            let res = c.lock().await.game_session(25 * 60).await;
+            match res {
+                Ok((tok, exp, uid)) => { if let Err(e) = stclient::community::write_game_session(&dir, &tok, exp, &uid) { eprintln!("game sign-in: {e:#}"); } }
+                Err(_) => stclient::community::remove_game_session(&dir),
+            }
+            Msg::Many(vec![])
         });
     }
 
@@ -752,6 +785,7 @@ impl App {
             if self.last_counts.elapsed() >= Duration::from_secs(if self.section == Section::Social { 6 } else { 20 }) { self.poll_counts(); }
             if self.last_me.elapsed() >= Duration::from_secs(60) { self.refresh_me(); }
             if self.last_beat.elapsed() >= Duration::from_secs(120) { self.last_beat = Instant::now(); self.send_presence(); }
+            if self.playing.is_some() && self.last_handoff.map_or(true, |t| t.elapsed() >= Duration::from_secs(300)) { self.hand_off_session(); }
             self.ctx.request_repaint_after(Duration::from_secs(5));
         }
         if self.online == Some(false) && self.last_online.elapsed() > Duration::from_secs(30) { self.check_online(); }
@@ -982,7 +1016,7 @@ impl App {
             let c = self.confirm.as_mut().unwrap();
             egui::Window::new(c.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .order(egui::Order::Foreground).show(ctx, |ui| {
-                    ui.set_max_width(420.0);
+                    ui.set_max_width(ui.available_width().min(420.0));
                     ui.label(&c.body);
                     if let Some(h) = &c.reason_hint {
                         ui.add_space(6.0);
@@ -1087,10 +1121,14 @@ impl App {
         if !self.live_log.open { return; }
         let p = self.p;
         let mut open = true;
-        egui::Window::new("Live log").open(&mut open).default_size([760.0, 420.0]).resizable(true).collapsible(false).show(ctx, |ui| {
+        // never bigger than the space next to the navigation bar (windows are kept inside it)
+        let area = ctx.available_rect();
+        let size = egui::vec2((area.width() - 40.0).min(760.0), (area.height() - 80.0).min(420.0));
+        egui::Window::new("Live log").open(&mut open).default_size(size).max_width(area.width() - 40.0).max_height(area.height() - 48.0)
+            .default_pos(area.center() - size / 2.0).constrain_to(area).resizable(true).collapsible(false).show(ctx, |ui| {
             let errors = self.log.iter().filter(|l| l.level == Level::Error).count();
             let warns = self.log.iter().filter(|l| l.level == Level::Warn).count();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.live_log.min_level, 0, "All");
                 ui.selectable_value(&mut self.live_log.min_level, 1, format!("Warnings + errors ({})", warns + errors));
                 ui.selectable_value(&mut self.live_log.min_level, 2, format!("Errors ({errors})"));
@@ -1134,6 +1172,7 @@ fn main() -> eframe::Result<()> {
     if let Some(exe) = updater::on_startup(&paths) {
         if updater::restart_into(&exe).is_ok() { return Ok(()); }
     }
+    std::thread::spawn(updater::sync_windows_uninstall_entry);
     // the STClient logo for the window/taskbar icon
     let icon = image::load_from_memory(LOGO_256).ok().map(|i| {
         let i = i.to_rgba8();

@@ -177,20 +177,22 @@ fn entry_card(app: &mut App, ui: &mut egui::Ui, e: &Value, w: f32) {
     // YouTube-like wide banner (16:9 crop of a 2560x1440 style image, shown 2.3:1 in the card)
     let br = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), (r.width() / 2.3).min(140.0)));
     paint_banner(app, ui, br, e, egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 });
-    let painter = ui.painter();
+    let painter = ui.painter().with_clip_rect(r);
     let y = br.bottom() + 16.0;
-    let name: String = s(e, "name").chars().take(34).collect();
-    painter.text(egui::pos2(r.left() + 14.0, y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(16.0), p.text);
+    let inner = r.width() - 28.0;
+    let fit = |pos: egui::Pos2, align, text: String, size: f32, color, w: f32| widgets::paint_text_fit(&painter, pos, align, text, egui::FontId::proportional(size), color, w);
+    fit(egui::pos2(r.left() + 14.0, y), egui::Align2::LEFT_CENTER, s(e, "name"), 16.0, p.text, inner);
     let loader = e["loader"].as_str().map(super::cap).unwrap_or_else(|| "Vanilla".into());
-    painter.text(egui::pos2(r.left() + 14.0, y + 21.0), egui::Align2::LEFT_CENTER, format!("Minecraft {} · {loader}", s(e, "mc_version")), egui::FontId::proportional(13.0), p.weak);
-    let creator_col = e["role_color"].as_str().and_then(hex).unwrap_or(p.weak);
-    painter.text(egui::pos2(r.left() + 14.0, y + 41.0), egui::Align2::LEFT_CENTER, format!("by {}", s(e, "creator_name")), egui::FontId::proportional(13.0), creator_col);
+    fit(egui::pos2(r.left() + 14.0, y + 21.0), egui::Align2::LEFT_CENTER, format!("Minecraft {} · {loader}", s(e, "mc_version")), 13.0, p.weak, inner);
     let likes = app.likes.counts.get(&s(e, "id")).copied().unwrap_or(e["likes"].as_u64().unwrap_or(0));
     let stats = if e["is_default"] == true { format!("⬇ {}", mods::fmt_count(e["downloads"].as_u64().unwrap_or(0))) }
         else { format!("♥ {}   ⬇ {}", mods::fmt_count(likes), mods::fmt_count(e["downloads"].as_u64().unwrap_or(0))) };
-    painter.text(egui::pos2(r.right() - 14.0, y + 41.0), egui::Align2::RIGHT_CENTER, stats, egui::FontId::proportional(13.0), p.weak);
-    let desc: String = s(e, "description").chars().take(90).collect();
-    painter.text(egui::pos2(r.left() + 14.0, y + 62.0), egui::Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.5), p.weak);
+    // stats on the right first, so the creator name gets only the room that is left
+    let sr = fit(egui::pos2(r.right() - 14.0, y + 41.0), egui::Align2::RIGHT_CENTER, stats, 13.0, p.weak, inner * 0.5);
+    let creator_col = e["role_color"].as_str().and_then(hex).unwrap_or(p.weak);
+    fit(egui::pos2(r.left() + 14.0, y + 41.0), egui::Align2::LEFT_CENTER, format!("by {}", s(e, "creator_name")), 13.0, creator_col, (sr.left() - r.left() - 24.0).max(20.0));
+    fit(egui::pos2(r.left() + 14.0, y + 62.0), egui::Align2::LEFT_CENTER, s(e, "description").replace('\n', " "), 12.5, p.weak, inner);
+    let painter = ui.painter();
     if e["is_default"] == true {
         let badge = egui::Rect::from_min_size(br.min + egui::vec2(10.0, 10.0), egui::vec2(70.0, 20.0));
         painter.rect_filled(badge, 10.0, Color32::from_black_alpha(150));
@@ -253,19 +255,18 @@ fn manage(app: &mut App, ui: &mut egui::Ui) {
             let is_default = e["is_default"] == true;
             widgets::subtle(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                widgets::row_with_actions(ui, egui::Align::Center, |ui| {
+                    if app.lib.toggling.contains(&id) { ui.spinner(); }
+                    else if ui.button(if is_default { "Remove from Default" } else { "Add to Default" }).clicked() { set_default(app, &id, !is_default); }
+                }, |ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(&e, "name")).strong());
                             if is_default { ui.label(RichText::new("★ Default").small().color(p.primary)); }
+                            widgets::trunc(ui, RichText::new(s(&e, "name")).strong());
                         });
                         let loader = e["loader"].as_str().map(super::cap).unwrap_or_else(|| "Vanilla".into());
-                        ui.label(RichText::new(format!("Minecraft {} · {loader} · by {} · ⬇ {}", s(&e, "mc_version"), s(&e, "creator_name"),
+                        widgets::trunc(ui, RichText::new(format!("Minecraft {} · {loader} · by {} · ⬇ {}", s(&e, "mc_version"), s(&e, "creator_name"),
                             mods::fmt_count(e["downloads"].as_u64().unwrap_or(0)))).small().color(p.weak));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.lib.toggling.contains(&id) { ui.spinner(); }
-                        else if ui.button(if is_default { "Remove from Default" } else { "Add to Default" }).clicked() { set_default(app, &id, !is_default); }
                     });
                 });
             });
@@ -326,7 +327,7 @@ fn create(app: &mut App, ui: &mut egui::Ui) {
     if app.online == Some(false) { ui.label(RichText::new("No internet connection.").color(p.danger)); }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         widgets::card(&p).show(ui, |ui| {
-            ui.set_max_width(640.0);
+            ui.set_max_width(ui.available_width().min(640.0));
             ui.label(RichText::new("1. What do you want to publish?").strong());
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut app.lib.src_kind, SrcKind::Instance, "One of my instances");

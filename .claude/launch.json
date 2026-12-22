@@ -4,8 +4,25 @@
     {
       "name": "stclient-site",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "/home/andris/stclient_site"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "/home/andris/stclient_site"
+      ],
       "port": 8765
+    },
+    {
+      "name": "chat-mock",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "/tmp/claude-1000/s/890032682396/scratchpad/mockchat.py",
+        "8787"
+      ],
+      "port": 8787
     }
   ]
 }

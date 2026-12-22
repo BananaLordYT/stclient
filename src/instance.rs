@@ -76,8 +76,8 @@ pub const BANNER_EXTS: [&str; 3] = ["png", "jpg", "jpeg"];
 fn validate(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && !name.starts_with('.')
-        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'));
-    if !ok { bail!("invalid instance name '{name}' (use letters, numbers, space, - _ .)"); }
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')'));
+    if !ok { bail!("invalid instance name '{name}' (use letters, numbers, space, - _ . ( ))"); }
     Ok(())
 }
 
@@ -116,6 +116,7 @@ impl Instance {
             library_id: None,
         };
         i.save(paths)?;
+        crate::shared::setup_new_instance(paths, name);
         Ok(i)
     }
 
@@ -172,7 +173,7 @@ impl Instance {
         let root = Self::dir(paths, &inst.name);
         let skip = |r: &Path| {
             let s = r.to_string_lossy().replace('\\', "/");
-            s == "game/logs" || s == "game/crash-reports" || s.ends_with(".part")
+            s == "game/logs" || s == "game/crash-reports" || s.ends_with(".part") || crate::social_mod::is_ours_rel(r)
         };
         let files = crate::archive::list_files(&root, &skip)?;
         let total: u64 = files.iter().map(|f| f.1).sum();
@@ -251,12 +252,13 @@ impl Instance {
         i.playtime_secs = 0;
         i.last_played = 0;
         i.save(paths)?;
+        crate::shared::setup_new_instance(paths, dst);
         Ok(i)
     }
 
     /// A free instance name based on `base` ("Name", "Name (2)", ...), cleaned to allowed characters.
     pub fn unique_name(paths: &Paths, base: &str) -> String {
-        let mut b: String = base.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect();
+        let mut b: String = base.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
         b = b.trim().trim_start_matches('.').chars().take(40).collect();
         if b.is_empty() { b = "Instance".into(); }
         let mut name = b.clone();
@@ -267,6 +269,8 @@ impl Instance {
 
     pub fn delete(paths: &Paths, name: &str) -> Result<()> {
         validate(name)?;
+        // links into Shared Storage go first, so nothing other instances use can be deleted with it
+        crate::shared::detach_links(paths, name);
         std::fs::remove_dir_all(Self::dir(paths, name)).with_context(|| format!("instance '{name}' not found"))
     }
 }

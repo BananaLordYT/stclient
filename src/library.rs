@@ -106,7 +106,7 @@ pub async fn publish_full(paths: &Paths, c: &mut Community, src: PublishSource, 
         }
     };
     let res = async {
-        let skip = |r: &Path| !allowed_rel(r) || skip_names.iter().any(|s| s == r);
+        let skip = |r: &Path| !allowed_rel(r) || skip_names.iter().any(|s| s == r) || crate::social_mod::is_ours_rel(r);
         let files = archive::list_files(&root, &skip)?;
         let parts = archive::plan_parts(files)?;
         if parts.len() > 40 { bail!("this instance is too large to publish ({} parts of 46 MB; the limit is 40)", parts.len()); }
@@ -162,7 +162,7 @@ pub async fn install_upload(paths: &Paths, c: &mut Community, inst: &Instance, u
     Ok(item)
 }
 
-fn url_allowed(u: &str) -> bool {
+pub fn url_allowed(u: &str) -> bool {
     reqwest::Url::parse(u).ok().filter(|x| x.scheme() == "https")
         .and_then(|x| x.host_str().map(|h| URL_HOSTS.iter().any(|a| h == *a || h.ends_with(&format!(".{a}")))))
         .unwrap_or(false)

@@ -1,0 +1,63 @@
+package dev.stclient.social.mc;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import dev.stclient.social.Social;
+import dev.stclient.social.ui.Platform;
+import dev.stclient.social.ui.SelfTest;
+import dev.stclient.social.ui.SocialUi;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.sounds.SoundEvents;
+
+final class McPlatform implements Platform, SelfTest.Hooks {
+    private static Minecraft mc() { return Minecraft.getInstance(); }
+
+    @Override public String clipboard() { return mc().keyboardHandler.getClipboard(); }
+    @Override public void setClipboard(String s) { mc().keyboardHandler.setClipboard(s); }
+    @Override public void openUrl(String url) { if (url.startsWith("https://")) com.mojang.blaze3d.Blaze3D.openUri(java.net.URI.create(url)); }
+    @Override
+    public void sound(String kind) {
+        if ("notify".equals(kind)) mc().getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.NOTE_BLOCK_BELL, 1.6f, 0.45f));
+        else mc().getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK));
+    }
+    @Override public void close() { if (mc().gui.screen() instanceof McScreen) mc().gui.screen().onClose(); }
+    @Override public boolean inGame() { return mc().level != null; }
+
+    // ---------------------------------------------------------------- self-test
+    @Override
+    public void screenshot(Path file) {
+        Screenshot.takeScreenshot(mc().gameRenderer.mainRenderTarget(), (NativeImage img) -> {
+            try { Files.createDirectories(file.getParent()); img.writeToFile(file); } catch (Exception e) { Social.log("screenshot failed: " + e); }
+            finally { img.close(); }
+        });
+    }
+    @Override public void setGuiScale(int scale) { mc().options.guiScale().set(scale); mc().resizeGui(); }
+    @Override public int maxGuiScale() { return mc().getWindow().calculateScale(0, mc().isEnforceUnicode()); }
+    @Override public void openTitle() { mc().gui.setScreen(new TitleScreen(false)); }
+    @Override public void openSocial() { mc().gui.setScreen(new McScreen(new TitleScreen(false), null)); }
+    @Override public SocialUi socialUi() { return mc().gui.screen() instanceof McScreen ? ((McScreen) mc().gui.screen()).ui : null; }
+    @Override
+    public List<int[]> titleWidgets() {
+        List<int[]> out = new ArrayList<>();
+        if (!(mc().gui.screen() instanceof TitleScreen)) return out;
+        for (GuiEventListener l : mc().gui.screen().children()) {
+            if (!(l instanceof AbstractWidget)) continue;
+            AbstractWidget w = (AbstractWidget) l;
+            if (!w.isVisible()) continue;
+            int kind = w == Title.button ? 1 : Title.isRealms(w) ? 2 : 0;
+            out.add(new int[]{w.getX(), w.getY(), w.getWidth(), w.getHeight(), kind});
+        }
+        return out;
+    }
+    @Override public int[] screenSize() { return new int[]{mc().getWindow().getGuiScaledWidth(), mc().getWindow().getGuiScaledHeight()}; }
+    @Override public boolean loading() { return mc().gui.overlay() != null; }
+    @Override public void quit() { mc().stop(); }
+}

@@ -7,11 +7,14 @@
 #
 # Result:
 #   versions/STClient Linux vX.Y.Z, versions/STClient Linux vX.Y.Z.deb,
-#   versions/STClient Windows vX.Y.Z.exe                                    (local copies)
+#   versions/STClient Windows vX.Y.Z.exe, versions/STClient Windows Setup vX.Y.Z.exe (local copies)
 #   dist/vX.Y.Z/  STClient-Linux-vX.Y.Z, STClient-Windows-vX.Y.Z.exe,
-#                 stclient-manifest.json, stclient-manifest.json.sig       (upload these 4 to GitHub)
+#                 STClient-Linux-vX.Y.Z.deb, STClient-Windows-Setup-vX.Y.Z.exe (installer, not in the manifest),
+#                 stclient-manifest.json, stclient-manifest.json.sig,
+#                 stclient-social-mc*.jar (the in-game Social mod, one per Minecraft version group)
 #
-# The GitHub release MUST be tagged vX.Y.Z and contain all 4 files, or launchers will not update.
+# The GitHub release MUST be tagged vX.Y.Z and contain all these files, or launchers will not update
+# (and Fabric instances won't get the Social mod).
 # File names in dist/ have no spaces because GitHub renames spaces in uploaded files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,6 +32,26 @@ echo "== STClient v$VERSION"
 echo "== tests"
 cargo test --lib --quiet
 cargo test --features gui --bin stclient-gui --quiet
+
+echo "== STClient Social mod (every Minecraft version group)"
+# start clean: old jars left in a build folder (an older mod version, a renamed module) must never ship
+rm -rf mod/dist mod/versions/*/build/libs "$DIST"; mkdir -p "$DIST"
+(cd mod && ./gradlew -q :core:selfTest dist)
+MOD_VERSION="$(sed -n 's/^mod_version=//p' mod/gradle.properties)"
+MOD_JARS=()
+MOD_ARGS=()
+declare -A SEEN=()
+for j in mod/dist/stclient-social-mc*.jar; do
+  name="$(basename "$j")"
+  case "$name" in *"-$MOD_VERSION.jar") ;; *) echo "unexpected mod jar $name (mod version is $MOD_VERSION)"; exit 1 ;; esac
+  label="${name#stclient-social-mc}"; label="${label%-*.jar}"   # stclient-social-mc<label>-<mod version>.jar
+  [ -z "${SEEN[$label]:-}" ] || { echo "two mod jars for Minecraft $label"; exit 1; }
+  SEEN[$label]=1
+  cp "$j" "$DIST/$name"
+  MOD_JARS+=("$DIST/$name")
+  MOD_ARGS+=("mod:$label:$DIST/$name")
+done
+[ "${#MOD_JARS[@]}" -ge 16 ] || { echo "expected 16 Social mod jars, got ${#MOD_JARS[@]}"; exit 1; }
 
 echo "== Linux build"
 cargo build --release --features gui --bins
@@ -82,19 +105,27 @@ fakeroot dpkg-deb --build --root-owner-group "$DEB_ROOT" "$DIST/STClient-Linux-v
 rm -rf "$DEB_ROOT"
 cp "$DIST/STClient-Linux-v$VERSION.deb" "versions/STClient Linux v$VERSION.deb"
 
+echo "== Windows installer"
+command -v makensis >/dev/null || { echo "the Windows installer needs NSIS: sudo apt install nsis"; exit 2; }
+makensis -V2 -DVERSION="$VERSION" -DEXE="$PWD/target/$WIN_TARGET/release/stclient-gui.exe" \
+  -DOUT="$PWD/$DIST/STClient-Windows-Setup-v$VERSION.exe" "$PWD/packaging/windows/installer.nsi"
+cp "$DIST/STClient-Windows-Setup-v$VERSION.exe" "versions/STClient Windows Setup v$VERSION.exe"
+
 echo "== signing the update manifest"
 ./target/release/stclient release prepare --key "$KEY" --repo "$REPO" --version "$VERSION" --notes "$NOTES" --out "$DIST" \
   "linux:x86_64:$DIST/STClient-Linux-v$VERSION" \
   "linux-deb:x86_64:$DIST/STClient-Linux-v$VERSION.deb" \
-  "windows:x86_64:$DIST/STClient-Windows-v$VERSION.exe"
+  "windows:x86_64:$DIST/STClient-Windows-v$VERSION.exe" \
+  "${MOD_ARGS[@]}"
 
 if [ "${PUBLISH:-0}" = "1" ]; then
   command -v gh >/dev/null || { echo "PUBLISH=1 needs the GitHub CLI (gh), logged in with: gh auth login"; exit 2; }
   gh release create "v$VERSION" -R "$REPO" --title "STClient v$VERSION" --notes "${NOTES:-STClient v$VERSION}" \
     "$DIST/STClient-Linux-v$VERSION" "$DIST/STClient-Linux-v$VERSION.deb" "$DIST/STClient-Windows-v$VERSION.exe" \
-    "$DIST/stclient-manifest.json" "$DIST/stclient-manifest.json.sig"
+    "$DIST/STClient-Windows-Setup-v$VERSION.exe" \
+    "$DIST/stclient-manifest.json" "$DIST/stclient-manifest.json.sig" "${MOD_JARS[@]}"
   echo "== published https://github.com/$REPO/releases/tag/v$VERSION"
 else
-  echo "== ready: upload the 5 files in $DIST to a GitHub release tagged v$VERSION"
+  echo "== ready: upload all $(( 6 + ${#MOD_JARS[@]} )) files in $DIST to a GitHub release tagged v$VERSION"
   echo "   https://github.com/$REPO/releases/new?tag=v$VERSION"
 fi

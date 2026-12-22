@@ -6,7 +6,7 @@
 // Deploy: supabase functions deploy account-register --no-verify-jwt
 import { admin, clientIp, DEVICE_RE, fail, json, preflight, readJson } from "../_shared/lib.ts";
 
-const USERNAME = /^[A-Za-z0-9_]{3,20}$/;
+const USERNAME = /^[A-Za-z0-9_]{3,32}$/;
 export const loginEmail = (u: string) => `${u.toLowerCase()}@users.stclient.invalid`;
 const MAX_PER_IP_PER_DAY = 3;
 
@@ -18,7 +18,7 @@ Deno.serve(async (req) => {
     const username = String(body?.username ?? "").trim();
     const password = String(body?.password ?? "");
     const device = String(body?.device_hash ?? "").toLowerCase();
-    if (!USERNAME.test(username)) return fail(400, "usernames are 3-20 letters, numbers or _");
+    if (!USERNAME.test(username)) return fail(400, "usernames are 3-32 letters, numbers or _");
     if (password.length < 8) return fail(400, "the password must be at least 8 characters");
     if (password.length > 72) return fail(400, "the password must be at most 72 characters");
     if (!DEVICE_RE.test(device)) return fail(400, "missing device id; update STClient");

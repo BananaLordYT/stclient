@@ -1,0 +1,64 @@
+// Shared build for each Minecraft version module. A module sets in its gradle.properties:
+//   mc=<version to compile against>  range=<fabric.mod.json minecraft range>  java=<bytecode level>
+//   label=<jar name part>  unobfuscated=true (26.x: no remapping)
+def unobf = project.findProperty('unobfuscated') == 'true'
+apply plugin: unobf ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
+
+def jv = (project.property('java') as String).toInteger()
+version = rootProject.property('mod_version')
+group = 'dev.stclient'
+
+repositories { mavenCentral() }
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.property('mc')}"
+    if (unobf) {
+        implementation "net.fabricmc:fabric-loader:${rootProject.property('loader_version')}"
+    } else {
+        mappings loom.officialMojangMappings()
+        modImplementation "net.fabricmc:fabric-loader:${rootProject.property('loader_version')}"
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir rootProject.file('core/src/main/java')
+            srcDir rootProject.file('ui/src/main/java')
+        }
+        resources {
+            srcDir rootProject.file('ui/src/main/resources')
+            srcDir rootProject.file('common/src/main/resources')
+        }
+    }
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(jv >= 25 ? 25 : 21) }
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = jv
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options']
+}
+
+processResources {
+    def props = [version: project.version, range: project.property('range'), java: jv < 16 ? 8 : jv,
+                 compat: jv < 16 ? 'JAVA_8' : jv < 17 ? 'JAVA_16' : jv < 21 ? 'JAVA_17' : jv < 25 ? 'JAVA_21' : 'JAVA_25']
+    inputs.properties props
+    filesMatching(['fabric.mod.json', 'stclient_social.mixins.json']) { expand props }
+}
+
+base { archivesName = "stclient-social-mc${project.property('label')}" }
+
+loom {
+    runs {
+        client {
+            // a separate game folder per version, so tests never touch a real install
+            runDir "../../run/${project.name}"
+            vmArgs project.findProperty('testArgs')?.toString()?.split(' ')?.findAll { it } ?: []
+            programArgs project.findProperty('testProgramArgs')?.toString()?.split(' ')?.findAll { it } ?: []
+        }
+        remove server
+    }
+}

@@ -63,7 +63,25 @@
     <keyword>modpack</keyword>
   </keywords>
   <releases>
-    <release version="0.6.2" date="2026-12-13">
+    <release version="0.11.1" date="2026-12-22">
+      <description><p>The in-game STClient button is a small icon next to Minecraft's own icon buttons, the Social mod covers every Minecraft release from 1.14.4 to 26.4.1 and is added at every launch, Copy to New Version also checks CurseForge, and usernames can be up to 32 characters.</p></description>
+    </release>
+    <release version="0.11.0" date="2026-12-21">
+      <description><p>In-game friends and chat with the STClient Social mod for Fabric and Quilt, Modrinth modpack import, and layout fixes for small windows.</p></description>
+    </release>
+    <release version="0.10.0" date="2026-12-18">
+      <description><p>Chats show each sender's profile picture and name, Discord style, with right-click menus on messages and people in direct messages and groups.</p></description>
+    </release>
+    <release version="0.9.0" date="2026-12-16">
+      <description><p>Copy to New Version: copy an instance to another Minecraft version or loader with its mods updated from Modrinth. Shared Storage: share mods, configs, worlds, packs and other files between instances.</p></description>
+    </release>
+    <release version="0.8.0" date="2026-12-16">
+      <description><p>Friend requests can be accepted, declined and cancelled again, and buttons inside cards respond to clicks.</p></description>
+    </release>
+    <release version="0.7.0" date="2026-12-15">
+      <description><p>The Join button in Jump back in on the Home page works again.</p></description>
+    </release>
+    <release version="0.6.2" date="2026-12-15">
       <description>
         <p>CurseForge mods and modpacks for everyone, without a personal API key.</p>
       </description>
