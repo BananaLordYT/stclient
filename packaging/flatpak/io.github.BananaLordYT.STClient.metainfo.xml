@@ -63,6 +63,9 @@
     <keyword>modpack</keyword>
   </keywords>
   <releases>
+    <release version="1.0.0" date="2026-12-22">
+      <description><p>First stable release. The STClient Social mod is added reliably right after a launcher update, and the source code is published on GitHub.</p></description>
+    </release>
     <release version="0.11.1" date="2026-12-22">
       <description><p>The in-game STClient button is a small icon next to Minecraft's own icon buttons, the Social mod covers every Minecraft release from 1.14.4 to 26.4.1 and is added at every launch, Copy to New Version also checks CurseForge, and usernames can be up to 32 characters.</p></description>
     </release>
