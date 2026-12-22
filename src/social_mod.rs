@@ -79,10 +79,23 @@ pub fn remove(paths: &Paths, inst: &Instance) {
     for p in ours(&mods_dir(paths, inst)) { let _ = std::fs::remove_file(p); }
 }
 
-fn cache_dir(paths: &Paths) -> PathBuf { paths.cache().join("social-mod") }
+/// One folder per launcher version: each launcher release has its own signed mod list, so a list
+/// saved by an older launcher must never be used after an update.
+fn cache_dir(paths: &Paths) -> PathBuf { paths.cache().join("social-mod").join(updater::CURRENT) }
+
+/// Removes what older launcher versions saved (their lists and jars).
+fn clean_old_caches(paths: &Paths) {
+    let root = paths.cache().join("social-mod");
+    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        if e.file_name() == updater::CURRENT { continue; }
+        let p = e.path();
+        let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+    }
+}
 
 /// The signed manifest of this launcher's own release (cached for 6 hours, verified every time).
 async fn manifest(paths: &Paths, http: &reqwest::Client) -> Result<updater::Manifest> {
+    clean_old_caches(paths);
     let dir = cache_dir(paths);
     let (mf, sf) = (dir.join(updater::MANIFEST), dir.join(format!("{}.sig", updater::MANIFEST)));
     let fresh = std::fs::metadata(&mf).and_then(|m| m.modified()).ok()
@@ -105,7 +118,9 @@ async fn manifest(paths: &Paths, http: &reqwest::Client) -> Result<updater::Mani
     }
     let bytes = std::fs::read(&mf)?;
     let sig = std::fs::read_to_string(&sf)?;
-    updater::verify_manifest(&bytes, &sig)
+    let m = updater::verify_manifest(&bytes, &sig)?;
+    if m.version.trim_start_matches('v') != updater::CURRENT { bail!("the saved STClient Social mod list is for STClient {}, not {}", m.version, updater::CURRENT); }
+    Ok(m)
 }
 
 /// Puts the right STClient Social jar into a Fabric/Quilt instance. Returns the jar's path, or None
@@ -176,6 +191,23 @@ mod tests {
         assert_eq!(crate::migrate::scan_mods(&mods).len(), 1);
         remove(&paths, &inst);
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 1, "remove() takes out every copy, disabled ones too");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mod_list_cache_is_per_launcher_version() {
+        let root = std::env::temp_dir().join(format!("stclient-socialcache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths { root: root.clone() };
+        let old = paths.cache().join("social-mod");
+        std::fs::create_dir_all(old.join("0.11.0")).unwrap();
+        std::fs::write(old.join(updater::MANIFEST), "old list").unwrap();
+        std::fs::write(old.join("stclient-social-mc26.4-1.0.0.jar"), "old jar").unwrap();
+        std::fs::create_dir_all(cache_dir(&paths)).unwrap();
+        assert!(cache_dir(&paths).ends_with(updater::CURRENT));
+        clean_old_caches(&paths);
+        let left: Vec<_> = std::fs::read_dir(&old).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        assert_eq!(left, vec![updater::CURRENT.to_string()], "lists and jars saved by older launchers are removed");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
