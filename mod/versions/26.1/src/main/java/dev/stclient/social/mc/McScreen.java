@@ -21,7 +21,8 @@ public final class McScreen extends Screen {
         if (conversation != null) ui.openChat(conversation);
     }
 
-    @Override protected void init() { ui.init(width, height); }
+    /** 26.x only delivers typed characters while something holds text input focus. */
+    @Override protected void init() { ui.init(width, height); minecraft.onTextInputFocusChange(this, true); }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
@@ -42,5 +43,5 @@ public final class McScreen extends Screen {
     }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.setScreen(parent); }
-    @Override public void removed() { ui.removed(); }
+    @Override public void removed() { ui.removed(); minecraft.onTextInputFocusChange(this, false); }
 }

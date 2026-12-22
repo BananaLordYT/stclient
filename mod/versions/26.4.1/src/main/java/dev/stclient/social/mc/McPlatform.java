@@ -58,6 +58,15 @@ final class McPlatform implements Platform, SelfTest.Hooks {
         return out;
     }
     @Override public int[] screenSize() { return new int[]{mc().getWindow().getGuiScaledWidth(), mc().getWindow().getGuiScaledHeight()}; }
+    /** Whether Minecraft's text input (SDL) is switched on: typed characters only arrive while it is. */
+    @Override public boolean textInputOn() {
+        try {
+            Object t = mc().getClass().getMethod("textInputManager").invoke(mc());
+            java.lang.reflect.Field f = t.getClass().getDeclaredField("textInputEnabled");
+            f.setAccessible(true);
+            return f.getBoolean(t);
+        } catch (ReflectiveOperationException e) { Social.log("textInputOn: " + e); return false; }
+    }
     @Override public boolean loading() { return mc().gui.overlay() != null; }
     @Override public void quit() { mc().stop(); }
 }

@@ -92,6 +92,7 @@ public final class SocialUi {
         if (s != null && !java.util.Objects.equals(visible, openedChat)) { openedChat = visible; s.open(visible); }
         Overlay.render(g, w, h, true);
         im.end();
+        if (SelfTest.active()) SelfTest.afterFrame(this);
     }
 
     private boolean flashShown() { return !flash.isEmpty() && System.currentTimeMillis() < flashUntil; }

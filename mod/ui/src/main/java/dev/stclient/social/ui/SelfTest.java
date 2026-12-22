@@ -31,6 +31,8 @@ public final class SelfTest {
         /** True while Minecraft shows its loading screen over everything. */
         boolean loading();
         void quit();
+        /** Whether Minecraft lets typed characters through right now (26.x gates them; older versions always do). */
+        default boolean textInputOn() { return true; }
     }
 
     public static Hooks hooks;
@@ -40,6 +42,12 @@ public final class SelfTest {
     private static int scale;
     private static List<Integer> scales;
     private static int badgeBefore;
+    /** Every-button pass: the views to visit, and the buttons of the current view still to press. */
+    private static final String[] VIEWS = {"chats", "chat", "friends", "profile", "settings"};
+    private static final String[] SKIP = {"sign-out", "profile-remove", "decline-", "profile-decline", "opt-enabled", "web-chat"};
+    private static int view, pressed;
+    private static List<String> toPress = new ArrayList<>();
+    private static String pressing;
     /** Text recorded on the last social-screen frame (set by the adapter's screen). */
     public static volatile Recorder lastFrame;
 
@@ -102,7 +110,7 @@ public final class SelfTest {
     public static void tick() {
         if (!active() || hooks == null) return;
         ticks++;
-        if (ticks > 20 * 60 * 4) { check(false, "finished in time (stuck at step " + step + ")"); finish(); return; }
+        if (ticks > 20 * 60 * 12) { check(false, "finished in time (stuck at step " + step + ")"); finish(); return; }
         if (wait > 0) { wait--; return; }
         Social s = Social.get();
         SocialUi ui = hooks.socialUi();
@@ -180,8 +188,42 @@ public final class SelfTest {
                 for (Model.Conversation c : s.conversations()) for (Model.Message m : s.messages(c.id)) if (m.body.equals("hello from Minecraft") && !m.pending) found = true;
                 check(found, "a message typed in Minecraft is sent and confirmed by the server");
                 shot("social-sent");
-                step = 20; break;
+                step = 30; break;
             }
+            case 30: // typed characters must reach the screen (26.x only lets them through with text input on)
+                hooks.openSocial();
+                wait = 6; step = 31; break;
+            case 31:
+                check(hooks.textInputOn(), "Minecraft lets typed characters through while the social screen is open");
+                view = 0; pressed = 0;
+                step = 32; break;
+            case 32: // open a view fresh, then list its buttons
+                if (view >= VIEWS.length) { check(pressed > 20, "pressed every button on every view (" + pressed + ")"); step = 20; break; }
+                openView(ui); wait = 25; step = 33; break;
+            case 33:
+                if (ui == null) { check(false, "social screen opens"); step = 20; break; }
+                toPress = new ArrayList<>();
+                for (String id : ui.im.drawnIds) if (!toPress.contains(id) && !skipped(id)) toPress.add(id);
+                log("view " + VIEWS[view] + ": " + toPress.size() + " buttons " + toPress);
+                step = 34; break;
+            case 34: // press the next button of this view at its place on screen
+                if (toPress.isEmpty()) { view++; step = 32; break; }
+                pressing = toPress.remove(0);
+                openView(ui); wait = 25; step = 35; break;
+            case 35: {
+                SocialUi u = hooks.socialUi();
+                int i = u == null ? -1 : u.im.drawnIds.indexOf(pressing);
+                if (i < 0) { log("  " + VIEWS[view] + ": " + pressing + " not drawn after reopening (skipped)"); step = 34; break; }
+                int[] r = u.im.drawnRects.get(i);
+                try {
+                    u.mouseClicked((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, 0);
+                    pressed++;
+                } catch (Throwable t) { check(false, VIEWS[view] + ": button " + pressing + " works (" + t + ")"); }
+                wait = 8; step = 36; break;
+            }
+            case 36: // the screen must still draw after the press
+                if (hooks.socialUi() != null && lastFrame == null) check(false, VIEWS[view] + ": screen still draws after " + pressing);
+                step = 34; break;
             case 20: // a message arrives while on the title screen: badge + pop-up
                 hooks.openTitle();
                 badgeBefore = s.badge();
@@ -196,6 +238,27 @@ public final class SelfTest {
                 finish(); break;
             default:
         }
+    }
+
+    private static boolean skipped(String id) { for (String k : SKIP) if (id.startsWith(k)) return true; return false; }
+
+    /** Opens the social screen fresh on the current view of the every-button pass. */
+    private static void openView(SocialUi old) {
+        hooks.openSocial();
+        SocialUi u = hooks.socialUi();
+        if (u == null) return;
+        switch (VIEWS[view]) {
+            case "chats": case "chat": u.tab = SocialUi.Tab.CHATS; break;
+            case "friends": case "profile": u.tab = SocialUi.Tab.FRIENDS; break;
+            default: u.tab = SocialUi.Tab.SETTINGS;
+        }
+        pendingOpen = VIEWS[view].equals("chat") ? "chat-0" : VIEWS[view].equals("profile") ? "friend-0" : null;
+    }
+    /** A row to open once the fresh screen has drawn (its hit regions exist only after a frame). */
+    public static String pendingOpen;
+    /** Called after each social-screen frame by the adapter screen through lastFrame updates. */
+    static void afterFrame(SocialUi u) {
+        if (pendingOpen != null && u.im.clickId(pendingOpen)) pendingOpen = null;
     }
 
     private static void finish() {
