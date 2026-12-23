@@ -63,6 +63,9 @@
     <keyword>modpack</keyword>
   </keywords>
   <releases>
+    <release version="1.0.1" date="2026-12-23">
+      <description><p>Microsoft sign-in works without any setup, the Social mod no longer crashes Minecraft 26.3, its buttons answer left-clicks on 26.3 and 26.4, you sign in through the launcher instead of inside Minecraft, and message pop-ups stack below Minecraft's own toasts.</p></description>
+    </release>
     <release version="1.0.0" date="2026-12-22">
       <description><p>First stable release. The STClient Social mod is added reliably right after a launcher update, and the source code is published on GitHub.</p></description>
     </release>

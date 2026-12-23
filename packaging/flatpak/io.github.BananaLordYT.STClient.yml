@@ -29,8 +29,8 @@ modules:
       - install -Dm644 icon-64.png /app/share/icons/hicolor/64x64/apps/io.github.BananaLordYT.STClient.png
     sources:
       - type: file
-        url: https://github.com/BananaLordYT/stclient/releases/download/v1.0.0/STClient-Linux-v1.0.0
-        sha256: ff7e34745aa0e75cfe266b713a8bf7e5f362b3521f40f0aa16af1b8f6266900c
+        url: https://github.com/BananaLordYT/stclient/releases/download/v1.0.1/STClient-Linux-v1.0.1
+        sha256: 67d96baeaa33ff7eb6b7689889d5b010b8e0c5973f8d177c0b0bb22e39ce5d5d
         dest-filename: stclient
         only-arches: [x86_64]
         # Flathub's bot watches GitHub releases and updates this link + checksum by itself
