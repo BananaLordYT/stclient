@@ -13,7 +13,8 @@ exp=$(( $(date +%s) + 3600 ))
 printf '{"access_token":"tok-test","expires_at":%s,"user_id":"%s","device_hash":""}' "$exp" "$uid" > "run/$mod/config/stclient/launcher-session.json"
 # skip the first-run accessibility screen so the title screen shows
 printf 'onboardAccessibility:false\nguiScale:0\n' > "run/$mod/options.txt"
-python3 test-backend/fake_supabase.py 8791 & fake=$!
+mkdir -p "run/selftest/$mod"
+python3 test-backend/fake_supabase.py 8791 > "run/selftest/$mod/backend.log" 2>&1 & fake=$!
 trap 'kill $fake 2>/dev/null || true' EXIT
 sleep 1
 DISPLAY="$disp" SDL_VIDEODRIVER=x11 ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy ./gradlew -q ":$mod:runClient" \

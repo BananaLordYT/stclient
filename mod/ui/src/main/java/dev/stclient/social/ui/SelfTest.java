@@ -33,6 +33,11 @@ public final class SelfTest {
         void quit();
         /** Whether Minecraft lets typed characters through right now (26.x gates them; older versions always do). */
         default boolean textInputOn() { return true; }
+        /** Real input through Minecraft's current screen, like a player's. Defaults talk to the UI directly. */
+        default void screenType(String text) { SocialUi u = socialUi(); if (u != null) for (char c : text.toCharArray()) u.charTyped(c); }
+        /** "enter" or "backspace", with this game version's own key codes. */
+        default void screenKey(String key) { SocialUi u = socialUi(); if (u != null) u.keyPressed(key.equals("enter") ? TextField.KEY_ENTER : TextField.KEY_BACKSPACE, 0); }
+        default void screenClick(double x, double y) { SocialUi u = socialUi(); if (u != null) u.mouseClicked(x, y, 0); }
     }
 
     public static Hooks hooks;
@@ -180,8 +185,10 @@ public final class SelfTest {
                 ui.im.clickId("chat-0");
                 wait = 20; step = 13; break;
             case 13:
-                for (char c : "hello from Minecraft".toCharArray()) ui.charTyped(c);
-                ui.keyPressed(TextField.KEY_ENTER, 0);
+                hooks.screenType("hello from Minecraftx");
+                hooks.screenKey("backspace");
+                check(ui.msg.text().equals("hello from Minecraft"), "typing and Backspace reach the message box (\"" + ui.msg.text() + "\")");
+                hooks.screenKey("enter");
                 wait = 40; step = 14; break;
             case 14: {
                 boolean found = false;
@@ -198,7 +205,7 @@ public final class SelfTest {
                 view = 0; pressed = 0;
                 step = 32; break;
             case 32: // open a view fresh, then list its buttons
-                if (view >= VIEWS.length) { check(pressed > 20, "pressed every button on every view (" + pressed + ")"); step = 20; break; }
+                if (view >= VIEWS.length) { check(pressed > 20, "pressed every button on every view (" + pressed + ")"); step = 40; break; }
                 openView(ui); wait = 25; step = 33; break;
             case 33:
                 if (ui == null) { check(false, "social screen opens"); step = 20; break; }
@@ -206,6 +213,43 @@ public final class SelfTest {
                 for (String id : ui.im.drawnIds) if (!toPress.contains(id) && !skipped(id)) toPress.add(id);
                 log("view " + VIEWS[view] + ": " + toPress.size() + " buttons " + toPress);
                 step = 34; break;
+            case 40: // no launcher session: sign in with the mod's own form, like a player who didn't start from the launcher
+                s.signOut();
+                hooks.openSocial();
+                wait = 30; step = 42; break;
+            case 42:
+                check(s.conn() == Social.Conn.SIGNED_OUT, "signed out (" + s.conn() + ")");
+                if (!clickDrawn(ui, "field-username")) { check(false, "the sign-in form shows"); step = 20; break; }
+                hooks.screenType("testerz");
+                hooks.screenKey("backspace");
+                check(ui.user.text().equals("tester"), "typing and Backspace work in the username box (\"" + ui.user.text() + "\")");
+                clickDrawn(ui, "field-password");
+                hooks.screenType("test-password-1");
+                shot("sign-in-form");
+                if (!clickDrawn(ui, "sign-in")) check(false, "Sign in button drawn");
+                wait = 80; step = 43; break;
+            case 43:
+                check(s.conn() == Social.Conn.LIVE, "the Sign in button signs in (" + s.conn() + ", " + s.status() + ")");
+                check(ui != null && ui.pass.text().isEmpty(), "the password is cleared after signing in");
+                hooks.openSocial();
+                SocialUi su = hooks.socialUi();
+                if (su != null) su.tab = SocialUi.Tab.SETTINGS;
+                wait = 6; step = 44; break;
+            case 44: // signed in by the mod itself: Sign out is offered
+                if (!clickDrawn(ui, "sign-out")) { check(false, "Sign out button after signing in with the mod"); step = 20; break; }
+                wait = 30; step = 45; break;
+            case 45:
+                check(s.conn() == Social.Conn.SIGNED_OUT, "the Sign out button signs out (" + s.conn() + ")");
+                clickDrawn(ui, "field-username");
+                if (ui != null && ui.user.text().isEmpty()) hooks.screenType("tester");
+                clickDrawn(ui, "field-password");
+                hooks.screenType("test-password-1");
+                log("  before Enter: user focused=" + (ui != null && ui.user.focused()) + " pass focused=" + (ui != null && ui.pass.focused()) + " pass length=" + (ui == null ? -1 : ui.pass.text().length()) + " drawn=" + (ui == null ? "" : ui.im.drawnIds));
+                hooks.screenKey("enter");
+                wait = 80; step = 46; break;
+            case 46:
+                check(s.conn() == Social.Conn.LIVE, "Enter in the password box signs in (" + s.conn() + ", user \"" + (ui == null ? "?" : ui.user.text()) + "\", message \"" + (ui == null ? "" : ui.flashText()) + "\")");
+                step = 20; break;
             case 34: // press the next button of this view at its place on screen
                 if (toPress.isEmpty()) { view++; step = 32; break; }
                 pressing = toPress.remove(0);
@@ -216,7 +260,7 @@ public final class SelfTest {
                 if (i < 0) { log("  " + VIEWS[view] + ": " + pressing + " not drawn after reopening (skipped)"); step = 34; break; }
                 int[] r = u.im.drawnRects.get(i);
                 try {
-                    u.mouseClicked((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, 0);
+                    hooks.screenClick((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
                     pressed++;
                 } catch (Throwable t) { check(false, VIEWS[view] + ": button " + pressing + " works (" + t + ")"); }
                 wait = 8; step = 36; break;
@@ -238,6 +282,16 @@ public final class SelfTest {
                 finish(); break;
             default:
         }
+    }
+
+    /** Clicks a drawn region at its place on screen through Minecraft's real screen input. */
+    private static boolean clickDrawn(SocialUi u, String id) {
+        if (u == null) return false;
+        int i = u.im.drawnIds.indexOf(id);
+        if (i < 0) return false;
+        int[] r = u.im.drawnRects.get(i);
+        hooks.screenClick((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        return true;
     }
 
     private static boolean skipped(String id) { for (String k : SKIP) if (id.startsWith(k)) return true; return false; }

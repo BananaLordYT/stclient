@@ -16,6 +16,8 @@ pub struct State {
     pub query: String,
     pub last_query: String,
     pub suggestions: Vec<Value>,
+    /// Everyone, for the People list (None until loaded).
+    pub everyone: Option<Vec<Value>>,
     pub person: Option<Value>,
     pub person_id: Option<String>,
     pub ban_days: String,
@@ -42,7 +44,10 @@ fn reload(app: &mut App) {
     app.admin.dirty = false;
     match app.admin.tab {
         Tab::Dashboard => app.cm("Dashboard", |c| async move { c.lock().await.admin_dashboard().await }, |a, v| a.admin.dash = Some(v)),
-        Tab::People => if let Some(id) = app.admin.person_id.clone() { load_person(app, &id) },
+        Tab::People => {
+            app.cm("People", |c| async move { c.lock().await.admin_people_list().await }, |a, v| a.admin.everyone = Some(arr(v)));
+            if let Some(id) = app.admin.person_id.clone() { load_person(app, &id) }
+        }
         Tab::Reports => app.cm("Reports", |c| async move { c.lock().await.staff_reports().await }, |a, v| a.admin.reports = arr(v)),
         Tab::Applications => app.cm("Applications", |c| async move { c.lock().await.admin_applications_full().await }, |a, v| a.admin.apps = arr(v)),
         Tab::Roles => app.cm("Roles", |c| async move { c.lock().await.admin_roles().await }, |a, v| a.admin.roles = arr(v)),
@@ -54,6 +59,42 @@ fn reload(app: &mut App) {
         // roles are needed for role assignment in People too
         if app.admin.roles.is_empty() { app.cm("~", |c| async move { c.lock().await.admin_roles().await }, |a, v| a.admin.roles = arr(v)); }
     }
+}
+
+/// The list of every account, filtered by what is typed in the search box.
+fn everyone(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.p;
+    let Some(all) = app.admin.everyone.clone() else {
+        ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Loading everyone…").color(p.weak)); });
+        return;
+    };
+    let q = app.admin.query.trim().to_lowercase();
+    let shown: Vec<&Value> = all.iter().filter(|v| q.is_empty() || s(v, "username").to_lowercase().contains(&q)).collect();
+    ui.label(RichText::new(if q.is_empty() { format!("{} people", all.len()) } else { format!("{} of {} people match", shown.len(), all.len()) }).small().color(p.weak));
+    ui.add_space(4.0);
+    if shown.is_empty() { widgets::empty_state(ui, &p, "Nobody found", "No username contains that text."); return; }
+    let mut open = None;
+    let row_h = 40.0;
+    egui::ScrollArea::vertical().id_salt("admin-everyone").auto_shrink([false, false]).show_rows(ui, row_h, shown.len(), |ui, range| {
+        for v in &shown[range] {
+            let (id, name) = (s(v, "id"), s(v, "username"));
+            let r = widgets::card(&p).inner_margin(6.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let av = app.profile_image(&id, "avatar", v["avatar_id"].as_str());
+                    let (_, online, playing) = crate::presence(v);
+                    widgets::avatar(ui, av.as_ref(), &name, 26.0, Some(widgets::status_color(&p, online, playing)));
+                    ui.label(RichText::new(&name).strong());
+                    if v["is_creator"] == true { ui.label(RichText::new("Creator").small().color(p.ok)); }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("joined {}", s(v, "created_at").get(0..10).unwrap_or(""))).small().color(p.weak));
+                    });
+                });
+            }).response.interact(egui::Sense::click());
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { open = Some(id); }
+        }
+    });
+    if let Some(id) = open { load_person(app, &id); }
 }
 
 fn load_person(app: &mut App, id: &str) {
@@ -119,7 +160,7 @@ fn dashboard(app: &mut App, ui: &mut egui::Ui) {
 fn people(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut app.admin.query).hint_text("🔍 username").desired_width(260.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut app.admin.query).hint_text("🔍 search people").desired_width(260.0));
         if app.admin.query != app.admin.last_query {
             app.admin.last_query = app.admin.query.clone();
             let q = app.admin.query.trim().to_string();
@@ -130,7 +171,8 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
             if let Some(f) = app.admin.suggestions.first().cloned() { app.admin.suggestions.clear(); load_person(app, &s(&f, "id")); }
         }
     });
-    if !app.admin.suggestions.is_empty() {
+    // the list below already filters as you type; the drop-down helps while a person is open
+    if !app.admin.suggestions.is_empty() && app.admin.person.is_some() {
         widgets::card(&p).inner_margin(6.0).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(260.0));
             for sug in app.admin.suggestions.clone() {
@@ -144,7 +186,8 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     ui.add_space(8.0);
-    let Some(d) = app.admin.person.clone() else { widgets::empty_state(ui, &p, "Search for a person", "Type a username to see their profile, creations and activity."); return };
+    let Some(d) = app.admin.person.clone() else { everyone(app, ui); return };
+    if ui.button("← All people").clicked() { app.admin.person = None; app.admin.person_id = None; return; }
     let prof = d["profile"].clone();
     let (id, name) = (s(&prof, "id"), s(&prof, "username"));
     widgets::card(&p).show(ui, |ui| {

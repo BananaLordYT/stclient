@@ -317,6 +317,18 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
         app.go(Section::Admin);
         run_frames(app, ctx, 2);
     }
+    // People: the list of everyone (no person open), with and without a search
+    let saved = app.admin.person.take();
+    app.admin.everyone = Some((0..40).map(|i| json!({"id": format!("00000000-0000-0000-0000-{i:012}"), "username": format!("Player_With_A_Long_Name_{i:02}"),
+        "is_creator": i % 3 == 0, "status": if i % 2 == 0 { "online" } else { "offline" }, "created_at": "2026-11-01T00:00:00+00:00"})).collect());
+    app.admin.tab = admin::Tab::People;
+    for q in ["", "name_1"] {
+        app.admin.query = q.into();
+        at(format!("Admin People list (search {q:?})"));
+        run_frames(app, ctx, 2);
+    }
+    app.admin.query.clear();
+    app.admin.person = saved;
     app.admin.edit = Some(admin::Edit { kind: "library".into(), id: "x".into(), name: "n".into(), desc: "d".into(), mc: "1.20.1".into(), loader: None, color: Some([1, 2, 3]) });
     run_frames(app, ctx, 2);
     app.admin.edit = None;

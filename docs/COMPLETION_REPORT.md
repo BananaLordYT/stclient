@@ -1,4 +1,4 @@
-# STClient 1.0.0 — completion report
+# STClient 1.0.1 — completion report
 
 This is the state of the work, what was checked and how, and what still has to be done
 outside the code (deploying the backend, publishing a release).
@@ -132,8 +132,7 @@ outside the code (deploying the backend, publishing a release).
 - Not checked: the pause-menu button and in-game pop-ups while inside a world (the self-test stays on the
   title screen); Minecraft 26.1–26.3 have no build yet; the Windows console change was compiled, not run on Windows.
 
-## 1.0.0
-First stable release: everything below (0.11.1 work) plus the source published on GitHub, and:
+## 1.0.1
 - Microsoft sign-in works out of the box: STClient's Azure app, approved by Microsoft for Minecraft,
   is built in as the default client ID (Settings → Advanced can still override it).
 - The Social mod is off while no STClient account is signed in.
@@ -141,6 +140,13 @@ First stable release: everything below (0.11.1 work) plus the source published o
   the shared 26.2-26.3 jar crashed 26.3 on the title screen). Every 26.x jar is now checked against
   every Minecraft release in its range (classes, methods, fields, mixin targets).
 - The Social mod list is cached per launcher version.
+- Typing in the Social mod works on 26.x: the screen takes text input focus (26.1+), and 26.3+
+  key codes (SDL) are translated, so Backspace, Delete, arrows, Enter and Ctrl+A/C/V/X work.
+- The in-game self-test presses every button of every social view, types and signs in through
+  Minecraft's real screen input, and checks typed characters reach the screen.
+
+## 1.0.0
+First stable release: everything below (0.11.1 work) plus the source published on GitHub.
 
 ## 0.11.1: smaller title-screen button, 32-character usernames
 - The Social mod's title-screen button is now a small square logo button in the row of vanilla's
@@ -181,7 +187,7 @@ First stable release: everything below (0.11.1 work) plus the source published o
 - **Minecraft launching** was not re-tested in this round (the launch code is unchanged from 0.2 apart from
   the offline fallback).
 - **Microsoft sign-in** uses STClient's own approved Azure app (`3977b794-a71a-42d9-9fa5-8628865e3bb9`)
-  since 1.0.0; `ms_client_id` in `config.json` or `STCLIENT_MS_CLIENT_ID` still override it.
+  since 1.0.1; `ms_client_id` in `config.json` or `STCLIENT_MS_CLIENT_ID` still override it.
 - **Minecraftia** is not bundled (third-party font); users import it once or install it system-wide.
 
 ## Deploying

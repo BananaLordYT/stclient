@@ -67,6 +67,19 @@ final class McPlatform implements Platform, SelfTest.Hooks {
             return f.getBoolean(t);
         } catch (ReflectiveOperationException e) { Social.log("textInputOn: " + e); return false; }
     }
+    @Override public void screenType(String text) {
+        net.minecraft.client.gui.screens.Screen sc = mc().gui.screen();
+        if (sc != null) text.codePoints().forEach(cp -> sc.charTyped(new net.minecraft.client.input.CharacterEvent(cp)));
+    }
+    @Override public void screenKey(String key) {
+        net.minecraft.client.gui.screens.Screen sc = mc().gui.screen();
+        int k = key.equals("enter") ? com.mojang.blaze3d.platform.InputConstants.KEY_RETURN : com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE;
+        if (sc != null) sc.keyPressed(new net.minecraft.client.input.KeyEvent(k, 0, 0, false));
+    }
+    @Override public void screenClick(double x, double y) {
+        net.minecraft.client.gui.screens.Screen sc = mc().gui.screen();
+        if (sc != null) sc.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(0, 0)), false);
+    }
     @Override public boolean loading() { return mc().gui.overlay() != null; }
     @Override public void quit() { mc().stop(); }
 }

@@ -70,7 +70,7 @@ def ws_recv(sock):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    def log_message(self, *a): pass
+    def log_message(self, fmt, *a): sys.stderr.write("%s %s\n" % (self.command if hasattr(self, "command") else "-", fmt % a)); sys.stderr.flush()
     def send_json(self, v, code=200, extra=None):
         if code == 204:  # like the real server: no body at all
             self.send_response(204); self.end_headers(); return
@@ -130,7 +130,7 @@ class H(BaseHTTPRequestHandler):
                (qs.get("grant_type") == "refresh_token" and b.get("refresh_token") == "ref-test"):
                 return self.send_json({"access_token": TOKEN, "refresh_token": "ref-test", "expires_in": 3600, "user": {"id": ME["id"]}})
             return self.send_json({"error_description": "Invalid login credentials"}, 400)
-        if p == "/auth/v1/logout": return self.send_json({})
+        if p == "/auth/v1/logout": self.body(); return self.send_json({})  # read the body, or it stays on the kept-alive connection
         if not self.authed(): return self.send_json({"message": "JWT expired"}, 401)
         with lock:
             if p == "/functions/v1/device-check": b = self.body(); return self.send_json({"banned": False})

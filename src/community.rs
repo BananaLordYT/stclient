@@ -841,6 +841,14 @@ impl Community {
         self.rpc("admin_delete_version_banner", json!({"ver": version})).await?;
         Ok(())
     }
+    /// Every STClient account for Admin → People (profiles are readable by signed-in users), newest first.
+    pub async fn admin_people_list(&mut self) -> Result<Value> {
+        self.req(Method::GET, "/rest/v1/profiles", &[
+            ("select", "id,username,avatar_id,status,activity,last_seen,created_at,is_creator".into()),
+            ("order", "created_at.desc".into()),
+            ("limit", "5000".into()),
+        ], None, None).await
+    }
     pub async fn admin_people_suggest(&mut self, q: &str) -> Result<Value> { self.rpc("admin_people_suggest", json!({"q": q})).await }
     pub async fn admin_person(&mut self, id: &str) -> Result<Value> { self.rpc("admin_person", json!({"target": clean_uuid(id)?})).await }
     pub async fn admin_kick(&mut self, id: &str, why: &str) -> Result<()> {

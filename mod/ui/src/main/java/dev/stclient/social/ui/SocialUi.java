@@ -27,7 +27,8 @@ public final class SocialUi {
     private final Map<String, JsonObject> profiles = new HashMap<>();
     private final Map<String, String> profileErrors = new HashMap<>();
     private final Map<String, Integer> lastMax = new HashMap<>();
-    private final TextField msg = new TextField("message"), add = new TextField("add-friend"), dm = new TextField("new-chat"),
+    /** Package-visible so the self-test can read what was typed. */
+    final TextField msg = new TextField("message"), add = new TextField("add-friend"), dm = new TextField("new-chat"),
             user = new TextField("username"), pass = new TextField("password");
     private final List<TextField> fields = new ArrayList<>();
     private volatile String flash = "";       // short feedback line ("Copied", errors)
@@ -53,6 +54,8 @@ public final class SocialUi {
     public void init(int w, int h) { this.w = w; this.h = h; }
 
     private void say(String s, int color) { flash = s == null ? "" : s; flashColor = color; flashUntil = System.currentTimeMillis() + 5000; }
+    /** The feedback line (self-test). */
+    String flashText() { return flash; }
     private void focus(TextField f) { for (TextField x : fields) x.focus(x == f); }
 
     // ================================================================== frame
