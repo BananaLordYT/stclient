@@ -20,6 +20,21 @@ dependencies {
     }
 }
 
+// Self-test only: -PwithModMenu=<Mod Menu version>:<Fabric API version> runs the game with Mod Menu,
+// to check the STClient button next to its "Mods" button. Never part of the built jar.
+def withModMenu = project.findProperty('withModMenu')
+if (withModMenu && project.findProperty('withModMenuFor') == project.name) {
+    def (mmv, fav) = withModMenu.toString().split(':') as List
+    repositories {
+        maven { url 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
+        maven { url 'https://maven.fabricmc.net/'; content { includeGroup 'net.fabricmc.fabric-api' } }
+    }
+    dependencies {
+        if (unobf) { runtimeOnly "maven.modrinth:modmenu:$mmv"; runtimeOnly "net.fabricmc.fabric-api:fabric-api:$fav" }
+        else { modRuntimeOnly "maven.modrinth:modmenu:$mmv"; modRuntimeOnly "net.fabricmc.fabric-api:fabric-api:$fav" }
+    }
+}
+
 sourceSets {
     main {
         java {

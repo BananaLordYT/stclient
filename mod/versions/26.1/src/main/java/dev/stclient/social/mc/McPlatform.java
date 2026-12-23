@@ -74,13 +74,27 @@ final class McPlatform implements Platform, SelfTest.Hooks {
     }
     @Override public void screenKey(String key) {
         net.minecraft.client.gui.screens.Screen sc = mc().screen;
-        int k = key.equals("enter") ? com.mojang.blaze3d.platform.InputConstants.KEY_RETURN : com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE;
+        int k = key.equals("enter") ? com.mojang.blaze3d.platform.InputConstants.KEY_RETURN : key.equals("escape") ? com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE : com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE;
         if (sc != null) sc.keyPressed(new net.minecraft.client.input.KeyEvent(k, 0, 0));
     }
+    /** A real click: Minecraft's own mouse handler, at the spot in window pixels, press then release. */
     @Override public void screenClick(double x, double y) {
-        net.minecraft.client.gui.screens.Screen sc = mc().screen;
-        if (sc != null) sc.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(0, 0)), false);
+        try {
+            com.mojang.blaze3d.platform.Window w = mc().getWindow();
+            double px = x * w.getScreenWidth() / w.getGuiScaledWidth(), py = y * w.getScreenHeight() / w.getGuiScaledHeight();
+            Object mh = mc().mouseHandler;
+            for (java.lang.reflect.Method m : mh.getClass().getDeclaredMethods()) {
+                if (!m.getName().equals("onMove")) continue;
+                m.setAccessible(true);
+                if (m.getParameterCount() == 5) m.invoke(mh, w.handle(), px, py, 0.0, 0.0); else m.invoke(mh, w.handle(), px, py);
+            }
+            java.lang.reflect.Method b = mh.getClass().getDeclaredMethod("onButton", long.class, net.minecraft.client.input.MouseButtonInfo.class, int.class);
+            b.setAccessible(true);
+            b.invoke(mh, w.handle(), new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0), 1);
+            b.invoke(mh, w.handle(), new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0), 0);
+        } catch (ReflectiveOperationException e) { throw new RuntimeException("could not click like a player", e); }
     }
+    @Override public boolean realInput() { return true; }
     @Override public boolean loading() { return mc().getOverlay() != null; }
     @Override public void quit() { mc().stop(); }
 }

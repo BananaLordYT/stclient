@@ -13,6 +13,25 @@ public final class Overlay {
     private static final class Toast { final Model.Notice n; final long born; int x1, y1, x2, y2; Toast(Model.Notice n) { this.n = n; born = System.currentTimeMillis(); } }
     private static final List<Toast> toasts = new ArrayList<>();
     private static final long SHOW = 5000, SLIDE = 220;
+    /** When a pop-up was last drawn over gameplay (self-test). */
+    public static volatile long lastGameplayPopup;
+    /** Where it was drawn (self-test): left edge and screen width. */
+    public static volatile int lastGameplayX, lastGameplayW, lastGameplayY;
+
+    /** Pop-ups drawn over gameplay so far, and Minecraft's toast bottom when the last one was drawn (self-test). */
+    public static volatile int gameplayPopupFrames, lastGameplayVanilla;
+
+    // counted in frames, not milliseconds, so a slow PC (or a software-rendered test display) behaves the same
+    private static volatile long frame, vanillaFrame = -10;
+    private static volatile int vanillaBottom;
+    /** Called while Minecraft draws each of its toasts, with the slot after it (slots are 32 px). */
+    public static void vanillaToast(int slotEnd) {
+        int b = slotEnd * 32;
+        vanillaBottom = vanillaFrame != frame ? b : Math.max(vanillaBottom, b); // a new frame starts over
+        vanillaFrame = frame;
+    }
+    /** How far down Minecraft's toasts reached in this or the last frame (0 when none show). */
+    public static int vanillaToastsBottom() { return frame - vanillaFrame <= 1 ? vanillaBottom : 0; }
 
     /** Takes new notices from Social (plays the sound once per notice). */
     private static void poll(Social s, boolean showPopups) {
@@ -35,7 +54,10 @@ public final class Overlay {
         if (s == null || !s.config.enabled) return;
         poll(s, screen || s.config.ingameToasts);
         long now = System.currentTimeMillis();
-        int tw = Math.min(170, w / 2 - 4), y = 4;
+        // below Minecraft's own toasts (advancements, recipes, tutorial), like they stack below each other
+        frame++;
+        int vb = vanillaToastsBottom();
+        int tw = Math.min(170, w / 2 - 4), y = vb > 0 ? vb + 2 : 4;
         for (Iterator<Toast> it = toasts.iterator(); it.hasNext(); ) {
             Toast t = it.next();
             long age = now - t.born;
@@ -52,6 +74,7 @@ public final class Overlay {
             g.text(Ui.trunc(g, Ui.clean(t.n.title), textW), textX, y + 6, Ui.nameColor(t.n.title), true);
             g.text(Ui.trunc(g, Ui.clean(t.n.text).replace('\n', ' '), textW), textX, y + 18, 0xFFC9D1D9, false);
             t.x1 = x; t.y1 = y; t.x2 = x + tw; t.y2 = y + th;
+            if (!screen) { lastGameplayPopup = now; lastGameplayX = x; lastGameplayW = w; lastGameplayY = y; lastGameplayVanilla = vb; gameplayPopupFrames++; }
             y += th + 4;
         }
     }

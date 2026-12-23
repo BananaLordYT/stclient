@@ -144,6 +144,14 @@ outside the code (deploying the backend, publishing a release).
   key codes (SDL) are translated, so Backspace, Delete, arrows, Enter and Ctrl+A/C/V/X work.
 - The in-game self-test presses every button of every social view, types and signs in through
   Minecraft's real screen input, and checks typed characters reach the screen.
+- Clicks work on 26.3+: those versions number the left mouse button 1 (SDL); the Social screen
+  translates it, so its buttons (Sign in, Send, tabs...) answer a normal left-click again.
+- Minecraft no longer asks for a password: signed out, the Social screen says to sign in in the
+  STClient launcher, which hands the session to a running game as soon as you sign in.
+- Message pop-ups stack below Minecraft's own toasts (advancements, recipes, tutorial) on every version.
+- Admin → People lists everyone (newest first); the search box filters the list.
+- The self-test also plays a singleplayer world (pop-up while playing, the pause-menu button, ×)
+  and runs with Mod Menu installed (its icon button on 26.3, its big Mods button on 1.20.1).
 
 ## 1.0.0
 First stable release: everything below (0.11.1 work) plus the source published on GitHub.

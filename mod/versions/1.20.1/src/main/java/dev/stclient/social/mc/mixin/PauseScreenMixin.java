@@ -37,6 +37,7 @@ public abstract class PauseScreenMixin extends Screen {
         stclient$button = Button.builder(Component.empty(), b -> minecraft.setScreen(new McScreen(self, null)))
                 .bounds(back.getX() - 24, back.getY(), 20, 20).build();
         addRenderableWidget(stclient$button);
+        dev.stclient.social.mc.Title.pauseButton = stclient$button;
     } catch (Throwable stclient$t) { dev.stclient.social.Social.failed(stclient$t); }}
 
     @Inject(method = "render", at = @At("TAIL"))

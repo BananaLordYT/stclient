@@ -36,11 +36,18 @@ public final class McScreen extends Screen {
         else ui.render(gfx, mx, my);
     }
 
-    @Override public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) { return ui.mouseClicked(e.x(), e.y(), e.button()) || super.mouseClicked(e, doubleClick); }
+    @Override public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) { return ui.mouseClicked(e.x(), e.y(), uiButton(e.button())) || super.mouseClicked(e, doubleClick); }
     @Override public boolean mouseScrolled(double x, double y, double h, double v) { return ui.mouseScrolled(x, y, v) || super.mouseScrolled(x, y, h, v); }
     @Override public boolean keyPressed(KeyEvent e) { return ui.keyPressed(uiKey(e.key()), uiMods(e.modifiers())) || super.keyPressed(e); }
 
     /** 26.3+ reports SDL key codes; the shared UI uses the GLFW codes older versions use. */
+    /** 26.3+ numbers mouse buttons like SDL (left 1, middle 2, right 3); the UI uses left 0, right 1, middle 2. */
+    static int uiButton(int b) {
+        if (b == InputConstants.MOUSE_BUTTON_LEFT) return 0;
+        if (b == InputConstants.MOUSE_BUTTON_RIGHT) return 1;
+        if (b == InputConstants.MOUSE_BUTTON_MIDDLE) return 2;
+        return 3 + b;
+    }
     static int uiKey(int k) {
         if (k == InputConstants.KEY_RETURN) return TextField.KEY_ENTER;
         if (k == InputConstants.KEY_NUMPADENTER) return TextField.KEY_KP_ENTER;

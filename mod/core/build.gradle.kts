@@ -21,7 +21,7 @@ val selfTest by tasks.registering(JavaExec::class) {
     dependsOn("testClasses")
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("dev.stclient.social.CoreSelfTest")
-    val port = 8791
+    val port = 8793 // not 8791: the in-game test runs its own fake backend there
     args("http://127.0.0.1:$port")
     var server: Process? = null
     doFirst {

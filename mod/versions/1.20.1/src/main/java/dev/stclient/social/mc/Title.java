@@ -11,6 +11,8 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 public final class Title {
     private Title() {}
     public static AbstractWidget button;
+    /** The STClient button on the pause menu (self-test). */
+    public static AbstractWidget pauseButton;
 
     static boolean key(AbstractWidget w, String k) {
         return w.getMessage().getContents() instanceof TranslatableContents && k.equals(((TranslatableContents) w.getMessage().getContents()).getKey());

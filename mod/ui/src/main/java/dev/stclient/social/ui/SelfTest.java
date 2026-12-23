@@ -38,9 +38,27 @@ public final class SelfTest {
         /** "enter" or "backspace", with this game version's own key codes. */
         default void screenKey(String key) { SocialUi u = socialUi(); if (u != null) u.keyPressed(key.equals("enter") ? TextField.KEY_ENTER : TextField.KEY_BACKSPACE, 0); }
         default void screenClick(double x, double y) { SocialUi u = socialUi(); if (u != null) u.mouseClicked(x, y, 0); }
+        /** True when screenType/screenKey/screenClick go through Minecraft's own input like a player's. */
+        default boolean realInput() { return false; }
+        /** A singleplayer world (only the versions that support it in the test). */
+        default boolean worldSupported() { return false; }
+        /** Shows one of Minecraft's own toasts (top right). */
+        default void vanillaToast() { }
+        /** Creates and joins a fresh world step by step; call every tick until true. */
+        default boolean playWorld() { return false; }
+        /** Closes any screen, back to playing. */
+        default void playOn() { }
+        default boolean screenOpen() { return true; }
+        default void openPause() { }
+        default boolean pauseOpen() { return false; }
+        /** Widgets on the pause menu: {x, y, w, h, kind} with kind 1 = STClient button. */
+        default List<int[]> pauseWidgets() { return java.util.Collections.emptyList(); }
+        /** Clicks the STClient button on the pause menu; false if it is not there. */
+        default boolean pressPauseButton() { return false; }
     }
 
     public static Hooks hooks;
+    private static int worldTicks, popupFramesBefore;
     private static final String DIR = System.getProperty("stclient.social.selftest");
     private static final List<String> report = new ArrayList<>();
     private static int failures, step, wait, ticks;
@@ -90,11 +108,15 @@ public final class SelfTest {
             if (a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]) { overlaps++; log("  widgets overlap: " + str(a) + " / " + str(b)); }
         }
         check(overlaps == 0, "scale " + scale + ": no buttons overlap");
+        StringBuilder all = new StringBuilder();
+        for (int[] w : ws) all.append(' ').append(str(w));
+        log("  title buttons:" + all);
         int off = 0;
         for (int[] w : ws) if (w[1] < size[1] - 12 && (w[0] < 0 || w[1] < 0 || w[0] + w[2] > size[0] || w[1] + w[3] > size[1] - 10)) { off++; log("  off screen or on the copyright line: " + str(w)); }
         check(off == 0, "scale " + scale + ": every button fits on the screen");
     }
     private static String str(int[] w) { return "[" + w[0] + "," + w[1] + " " + w[2] + "x" + w[3] + " kind " + w[4] + "]"; }
+    private static boolean overlaps(int[] a, int[] b) { return a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]; }
 
     private static void checkText(String what) {
         Recorder r = lastFrame;
@@ -123,6 +145,11 @@ public final class SelfTest {
             case 0: // wait for the title screen and the social data
                 if (hooks.loading() || hooks.titleWidgets().isEmpty() || s == null || !s.loaded()) { if (ticks % 100 == 0) log("waiting... conn=" + (s == null ? "-" : s.conn())); return; }
                 check(s.conn() == Social.Conn.LIVE, "signed in from the launcher session and live (" + s.conn() + ")");
+                if (System.getProperty("stclient.social.selftest", "").contains("modmenu")) {
+                    boolean mm;
+                    try { Class.forName("com.terraformersmc.modmenu.ModMenu"); mm = true; } catch (ClassNotFoundException e) { mm = false; }
+                    check(mm, "Mod Menu is installed next to STClient Social");
+                }
                 scales = new ArrayList<>();
                 for (int i = 1; i <= hooks.maxGuiScale(); i++) scales.add(i);
                 scales.add(0);
@@ -205,7 +232,7 @@ public final class SelfTest {
                 view = 0; pressed = 0;
                 step = 32; break;
             case 32: // open a view fresh, then list its buttons
-                if (view >= VIEWS.length) { check(pressed > 20, "pressed every button on every view (" + pressed + ")"); step = 40; break; }
+                if (view >= VIEWS.length) { check(pressed > 20, "pressed every button on every view (" + pressed + ")"); step = 38; break; }
                 openView(ui); wait = 25; step = 33; break;
             case 33:
                 if (ui == null) { check(false, "social screen opens"); step = 20; break; }
@@ -213,42 +240,35 @@ public final class SelfTest {
                 for (String id : ui.im.drawnIds) if (!toPress.contains(id) && !skipped(id)) toPress.add(id);
                 log("view " + VIEWS[view] + ": " + toPress.size() + " buttons " + toPress);
                 step = 34; break;
-            case 40: // no launcher session: sign in with the mod's own form, like a player who didn't start from the launcher
+            case 38: // Esc closes the screen too
+                hooks.openSocial(); wait = 6; step = 39; break;
+            case 39:
+                if (hooks.realInput()) { hooks.screenKey("escape"); }
+                wait = 6; step = 37; break;
+            case 37:
+                if (hooks.realInput()) check(hooks.socialUi() == null, "Esc closes the screen");
+                step = 40; break;
+            case 40: // signed out: the screen sends you to the launcher, and the launcher's session is picked up by itself
                 s.signOut();
                 hooks.openSocial();
                 wait = 30; step = 42; break;
-            case 42:
+            case 42: {
                 check(s.conn() == Social.Conn.SIGNED_OUT, "signed out (" + s.conn() + ")");
-                if (!clickDrawn(ui, "field-username")) { check(false, "the sign-in form shows"); step = 20; break; }
-                hooks.screenType("testerz");
-                hooks.screenKey("backspace");
-                check(ui.user.text().equals("tester"), "typing and Backspace work in the username box (\"" + ui.user.text() + "\")");
-                clickDrawn(ui, "field-password");
-                hooks.screenType("test-password-1");
-                shot("sign-in-form");
-                if (!clickDrawn(ui, "sign-in")) check(false, "Sign in button drawn");
-                wait = 80; step = 43; break;
+                Recorder r = lastFrame;
+                boolean says = false;
+                if (r != null) for (Recorder.Text t : r.texts) if (t.s.contains("STClient launcher")) says = true;
+                check(says, "signed out, the screen says to sign in in the STClient launcher");
+                check(ui != null && !ui.im.drawnIds.contains("field-username") && !ui.im.drawnIds.contains("field-password"), "no username or password box in Minecraft");
+                shot("signed-out");
+                // what the launcher does when you sign in there: write a fresh session into the game folder
+                try {
+                    java.nio.file.Path f = Paths.get("config", "stclient", "launcher-session.json");
+                    Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
+                } catch (IOException e) { check(false, "launcher session file (" + e + ")"); }
+                wait = 160; step = 43; break;
+            }
             case 43:
-                check(s.conn() == Social.Conn.LIVE, "the Sign in button signs in (" + s.conn() + ", " + s.status() + ")");
-                check(ui != null && ui.pass.text().isEmpty(), "the password is cleared after signing in");
-                hooks.openSocial();
-                SocialUi su = hooks.socialUi();
-                if (su != null) su.tab = SocialUi.Tab.SETTINGS;
-                wait = 6; step = 44; break;
-            case 44: // signed in by the mod itself: Sign out is offered
-                if (!clickDrawn(ui, "sign-out")) { check(false, "Sign out button after signing in with the mod"); step = 20; break; }
-                wait = 30; step = 45; break;
-            case 45:
-                check(s.conn() == Social.Conn.SIGNED_OUT, "the Sign out button signs out (" + s.conn() + ")");
-                clickDrawn(ui, "field-username");
-                if (ui != null && ui.user.text().isEmpty()) hooks.screenType("tester");
-                clickDrawn(ui, "field-password");
-                hooks.screenType("test-password-1");
-                log("  before Enter: user focused=" + (ui != null && ui.user.focused()) + " pass focused=" + (ui != null && ui.pass.focused()) + " pass length=" + (ui == null ? -1 : ui.pass.text().length()) + " drawn=" + (ui == null ? "" : ui.im.drawnIds));
-                hooks.screenKey("enter");
-                wait = 80; step = 46; break;
-            case 46:
-                check(s.conn() == Social.Conn.LIVE, "Enter in the password box signs in (" + s.conn() + ", user \"" + (ui == null ? "?" : ui.user.text()) + "\", message \"" + (ui == null ? "" : ui.flashText()) + "\")");
+                check(s.conn() == Social.Conn.LIVE, "signing in in the launcher connects the game by itself (" + s.conn() + ")");
                 step = 20; break;
             case 34: // press the next button of this view at its place on screen
                 if (toPress.isEmpty()) { view++; step = 32; break; }
@@ -265,8 +285,9 @@ public final class SelfTest {
                 } catch (Throwable t) { check(false, VIEWS[view] + ": button " + pressing + " works (" + t + ")"); }
                 wait = 8; step = 36; break;
             }
-            case 36: // the screen must still draw after the press
-                if (hooks.socialUi() != null && lastFrame == null) check(false, VIEWS[view] + ": screen still draws after " + pressing);
+            case 36: // the screen must still draw after the press; the × must close it
+                if (pressing.equals("close")) check(hooks.socialUi() == null, VIEWS[view] + ": the × button closes the screen");
+                else if (hooks.socialUi() != null && lastFrame == null) check(false, VIEWS[view] + ": screen still draws after " + pressing);
                 step = 34; break;
             case 20: // a message arrives while on the title screen: badge + pop-up
                 hooks.openTitle();
@@ -278,7 +299,72 @@ public final class SelfTest {
                 check(s.badge() == badgeBefore + 2, "badge counts the new message and the friend request (" + badgeBefore + " -> " + s.badge() + ")");
                 shot("title-badge-and-popup");
                 step = 22; break;
-            case 22:
+            case 22: // singleplayer: make a world and play in it
+                if (!hooks.worldSupported()) { finish(); break; }
+                log("singleplayer world");
+                worldTicks = 0; step = 23; break;
+            case 23:
+                if (hooks.playWorld()) { wait = 100; step = 24; break; }
+                if (++worldTicks > 20 * 180) { check(false, "a singleplayer world loads"); finish(); }
+                break;
+            case 24: // Minecraft's own toast first: the hook must see where it ends
+                check(true, "a singleplayer world loads");
+                hooks.playOn();
+                s.config.enabled = true; s.config.notifications = true; s.config.ingameToasts = true; // the button round toggles these
+                hooks.vanillaToast();
+                worldTicks = 0; step = 241; break;
+            case 241:
+                if (Overlay.vanillaToastsBottom() == 0 && ++worldTicks < 20 * 60) { if (worldTicks % 40 == 0) hooks.vanillaToast(); break; }
+                check(Overlay.vanillaToastsBottom() > 0, "STClient sees where Minecraft's own toasts end (y " + Overlay.vanillaToastsBottom() + ")");
+                post("/_test/incoming", "{\"from\":\"Alex\",\"body\":\"you in a world?\"}");
+                worldTicks = 0; popupFramesBefore = Overlay.gameplayPopupFrames; step = 25; break;
+            case 25: { // a message while playing: our pop-up, below Minecraft's toast
+                boolean shown = Overlay.gameplayPopupFrames > popupFramesBefore + 2;
+                if (!shown) {
+                    if (worldTicks % 40 == 0) hooks.vanillaToast(); // keep Minecraft's toast up (it lasts 5 s) until ours shows
+                    if (++worldTicks < 20 * 60) break; // the message can take a moment while the world settles
+                }
+                check(!hooks.screenOpen(), "playing, no screen open");
+                check(shown, "a message pop-up shows while playing");
+                log("  Minecraft's toasts reached y " + Overlay.lastGameplayVanilla + ", the pop-up started at y " + Overlay.lastGameplayY);
+                check(!shown || Overlay.lastGameplayVanilla > 0, "Minecraft's own toast was showing next to it");
+                check(!shown || Overlay.lastGameplayY >= Overlay.lastGameplayVanilla, "the pop-up stacks below Minecraft's own toasts (y " + Overlay.lastGameplayY + ", toasts to " + Overlay.lastGameplayVanilla + ")");
+                shot("world-popup");
+                step = 251; break;
+            }
+            case 251:
+                hooks.openPause();
+                wait = 20; step = 26; break;
+            case 26: { // the pause menu: our button is there and overlaps nothing (Mod Menu adds buttons there too)
+                check(hooks.pauseOpen(), "the pause menu opens");
+                List<int[]> ws = hooks.pauseWidgets();
+                int[] ours = null;
+                StringBuilder all = new StringBuilder();
+                for (int[] w : ws) { if (w[4] == 1) ours = w; all.append(' ').append(str(w)); }
+                log("  pause buttons:" + all);
+                check(ours != null, "the STClient button is on the pause menu");
+                int hits = 0;
+                int[] scr = hooks.screenSize();
+                if (ours != null) {
+                    for (int[] w : ws) if (w != ours && overlaps(ours, w)) { hits++; log("  overlaps " + str(w)); }
+                    check(ours[0] >= 0 && ours[1] >= 0 && ours[0] + ours[2] <= scr[0] && ours[1] + ours[3] <= scr[1], "the pause button is on screen");
+                }
+                check(hits == 0, "the pause button overlaps nothing");
+                shot("world-pause");
+                check(hooks.pressPauseButton(), "click the STClient button on the pause menu");
+                wait = 10; step = 27; break;
+            }
+            case 27:
+                check(ui != null || hooks.socialUi() != null, "it opens STClient Social in-game");
+                shot("world-social");
+                if (lastFrame != null && hooks.socialUi() != null) clickDrawn(hooks.socialUi(), "close");
+                wait = 10; step = 28; break;
+            case 28:
+                check(hooks.socialUi() == null && hooks.pauseOpen(), "the \u00d7 goes back to the pause menu");
+                hooks.playOn();
+                wait = 10; step = 29; break;
+            case 29:
+                check(!hooks.screenOpen(), "back to playing");
                 finish(); break;
             default:
         }

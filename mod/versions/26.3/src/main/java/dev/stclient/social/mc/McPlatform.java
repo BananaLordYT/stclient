@@ -86,13 +86,72 @@ final class McPlatform implements Platform, SelfTest.Hooks {
     }
     @Override public void screenKey(String key) {
         net.minecraft.client.gui.screens.Screen sc = mc().gui.screen();
-        int k = key.equals("enter") ? com.mojang.blaze3d.platform.InputConstants.KEY_RETURN : com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE;
+        int k = key.equals("enter") ? com.mojang.blaze3d.platform.InputConstants.KEY_RETURN : key.equals("escape") ? com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE : com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE;
         if (sc != null) sc.keyPressed(new net.minecraft.client.input.KeyEvent(k, 0, 0));
     }
+    /** A real click: Minecraft's own mouse handler, at the spot in window pixels, press then release. */
     @Override public void screenClick(double x, double y) {
-        net.minecraft.client.gui.screens.Screen sc = mc().gui.screen();
-        if (sc != null) sc.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(0, 0)), false);
+        try {
+            com.mojang.blaze3d.platform.Window w = mc().getWindow();
+            double px = x * w.getScreenWidth() / w.getGuiScaledWidth(), py = y * w.getScreenHeight() / w.getGuiScaledHeight();
+            Object mh = mc().mouseHandler;
+            for (java.lang.reflect.Method m : mh.getClass().getDeclaredMethods()) {
+                if (!m.getName().equals("onMove")) continue;
+                m.setAccessible(true);
+                if (m.getParameterCount() == 5) m.invoke(mh, w.handle(), px, py, 0.0, 0.0); else m.invoke(mh, w.handle(), px, py);
+            }
+            java.lang.reflect.Method b = mh.getClass().getDeclaredMethod("onButton", long.class, net.minecraft.client.input.MouseButtonInfo.class, int.class);
+            b.setAccessible(true);
+            b.invoke(mh, w.handle(), new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0), 1);
+            b.invoke(mh, w.handle(), new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0), 0);
+        } catch (ReflectiveOperationException e) { throw new RuntimeException("could not click like a player", e); }
     }
+    @Override public boolean realInput() { return true; }
     @Override public boolean loading() { return mc().gui.overlay() != null; }
     @Override public void quit() { mc().stop(); }
+
+    // ---------------------------------------------------------------- self-test: a singleplayer world
+    private boolean creating;
+    /** Creates a fresh singleplayer world the way the Create New World screen does; true once the player is in it. */
+    @Override
+    public boolean playWorld() {
+        if (mc().level != null && mc().player != null) return true;
+        Object sc = mc().gui.screen();
+        try {
+            if (sc instanceof net.minecraft.client.gui.screens.worldselection.CreateWorldScreen) {
+                if (!creating) {
+                    creating = true;
+                    java.lang.reflect.Method m = net.minecraft.client.gui.screens.worldselection.CreateWorldScreen.class.getDeclaredMethod("onCreate");
+                    m.setAccessible(true);
+                    m.invoke(sc);
+                }
+            } else if (!creating && sc instanceof TitleScreen) {
+                for (java.lang.reflect.Method m : net.minecraft.client.gui.screens.worldselection.CreateWorldScreen.class.getMethods()) {
+                    if (!m.getName().equals("openFresh") || m.getParameterCount() != 2) continue;
+                    Object parent = m.getParameterTypes()[1] == Runnable.class ? (Runnable) () -> openTitle() : new TitleScreen();
+                    m.invoke(null, mc(), parent);
+                    break;
+                }
+            }
+        } catch (ReflectiveOperationException e) { throw new RuntimeException("could not create a world", e); }
+        return false;
+    }
+    @Override public boolean worldSupported() { return true; }
+    @Override public void vanillaToast() { net.minecraft.client.gui.components.toasts.SystemToast.addOrUpdate(mc().gui.toastManager(), net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.NARRATOR_TOGGLE, net.minecraft.network.chat.Component.literal("A Minecraft toast"), net.minecraft.network.chat.Component.literal("STClient pop-ups go below")); }
+    @Override public void playOn() { mc().gui.setScreen(null); }
+    @Override public boolean screenOpen() { return mc().gui.screen() != null; }
+    @Override public void openPause() { mc().pauseGame(false); }
+    @Override public boolean pauseOpen() { return mc().gui.screen() instanceof net.minecraft.client.gui.screens.PauseScreen; }
+    @Override
+    public List<int[]> pauseWidgets() {
+        List<int[]> out = new ArrayList<>();
+        if (!pauseOpen()) return out;
+        for (GuiEventListener l : mc().gui.screen().children()) {
+            if (!(l instanceof AbstractWidget) || !((AbstractWidget) l).visible) continue;
+            AbstractWidget w = (AbstractWidget) l;
+            out.add(new int[]{w.getX(), w.getY(), w.getWidth(), w.getHeight(), w == Title.pauseButton ? 1 : 0});
+        }
+        return out;
+    }
+    @Override public boolean pressPauseButton() { AbstractWidget b = Title.pauseButton; if (b == null) return false; screenClick(b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0); return true; }
 }

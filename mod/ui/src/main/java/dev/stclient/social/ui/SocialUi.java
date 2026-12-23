@@ -28,13 +28,11 @@ public final class SocialUi {
     private final Map<String, String> profileErrors = new HashMap<>();
     private final Map<String, Integer> lastMax = new HashMap<>();
     /** Package-visible so the self-test can read what was typed. */
-    final TextField msg = new TextField("message"), add = new TextField("add-friend"), dm = new TextField("new-chat"),
-            user = new TextField("username"), pass = new TextField("password");
+    final TextField msg = new TextField("message"), add = new TextField("add-friend"), dm = new TextField("new-chat");
     private final List<TextField> fields = new ArrayList<>();
     private volatile String flash = "";       // short feedback line ("Copied", errors)
     private volatile int flashColor = Ui.WEAK;
     private volatile long flashUntil;
-    private volatile boolean busy;
     private String confirmRemove;            // second click removes
     private long confirmUntil;
 
@@ -42,10 +40,7 @@ public final class SocialUi {
         msg.hint = "Message"; msg.maxLength = 2000; msg.onEnter = this::send;
         add.hint = "Add friend by username"; add.maxLength = 32; add.onEnter = this::addFriend;
         dm.hint = "Message a username"; dm.maxLength = 32; dm.onEnter = this::newChat;
-        user.hint = "Username"; user.maxLength = 32;
-        pass.hint = "Password"; pass.password = true; pass.maxLength = 128; pass.onEnter = this::signIn;
-        user.onEnter = () -> focus(pass);
-        Collections.addAll(fields, msg, add, dm, user, pass);
+        Collections.addAll(fields, msg, add, dm);
     }
 
     /** Opens straight into a chat (from a pop-up or the badge). */
@@ -154,38 +149,17 @@ public final class SocialUi {
         im.button("turn-on", cx, y + 6, 80, 18, "Turn on", true, Im.Style.PRIMARY, () -> s.setEnabled(true));
     }
 
+    /** Signed out: the game signs in through the STClient launcher only (no password is ever typed in Minecraft). */
     private void signInView(Gfx g, Social s, int px, int py, int pw, int ph) {
-        int cw = Math.min(240, pw - 16), cx = px + (pw - cw) / 2;
-        List<String> intro = Ui.wrap(g, "Start Minecraft from the STClient launcher to sign in automatically, or use your STClient username and password.", cw);
-        int need = 14 + intro.size() * Ui.LINE_H + 6 + 20 + 20 + 26 + 30;
-        int y = py + Math.max(6, (ph - need) / 2);
-        g.text("Sign in to STClient", cx, y, Ui.TEXT, true);
+        int cw = Math.min(260, pw - 16), cx = px + (pw - cw) / 2;
+        List<String> how = Ui.wrap(g, "Open the STClient launcher and sign in under Settings > Accounts. Minecraft connects by itself a few seconds later.", cw);
+        List<String> tip = Ui.wrap(g, "No account yet? Make one in the launcher too.", cw);
+        int y = py + Math.max(6, (ph - (14 + (how.size() + tip.size()) * Ui.LINE_H + 8)) / 2);
+        g.text("Sign in in the STClient launcher", cx, y, Ui.TEXT, true);
         y += 14;
-        for (String l : intro) { g.text(l, cx, y, Ui.WEAK, false); y += Ui.LINE_H; }
-        y += 6;
-        user.draw(im, cx, y, cw, 16); y += 20;
-        pass.draw(im, cx, y, cw, 16); y += 22;
-        im.button("sign-in", cx, y, cw, 18, busy ? "Signing in..." : "Sign in", !busy, Im.Style.PRIMARY, this::signIn);
-        y += 24;
-        String err = s.status();
-        if (!err.isEmpty() && !busy) for (String l : Ui.wrap(g, err, cw)) { g.text(l, cx, y, Ui.RED, false); y += Ui.LINE_H; }
-        for (String l : Ui.wrap(g, "Your password is only sent to STClient's sign-in server and is never saved. No account? Make one in the STClient launcher.", cw)) {
-            if (y + 9 > py + ph) break;
-            g.text(l, cx, y, Ui.FAINT, false); y += Ui.LINE_H;
-        }
-        if (!user.focused() && !pass.focused() && user.text().isEmpty()) focus(user);
-    }
-
-    private void signIn() {
-        Social s = Social.get();
-        if (s == null || busy) return;
-        if (user.text().trim().isEmpty() || pass.text().isEmpty()) { say("Enter your username and password", Ui.RED); return; }
-        busy = true;
-        s.signIn(user.text().trim(), pass.text(), err -> {
-            busy = false;
-            pass.set(""); // the password is not kept anywhere
-            if (err != null) say(err, Ui.RED); else say("Signed in", Ui.ACCENT);
-        });
+        for (String l : how) { g.text(l, cx, y, Ui.WEAK, false); y += Ui.LINE_H; }
+        y += 8;
+        for (String l : tip) { g.text(l, cx, y, Ui.FAINT, false); y += Ui.LINE_H; }
     }
 
     // ================================================================== chats
@@ -639,7 +613,6 @@ public final class SocialUi {
 
     public boolean keyPressed(int key, int mods) {
         for (TextField f : fields) if (f.focused()) {
-            if (key == TextField.KEY_TAB && (f == user || f == pass)) { focus(f == user ? pass : user); return true; }
             if (key == 256) return false; // Esc still closes the screen
             if (f.keyPressed(key, mods)) return true;
         }
@@ -657,6 +630,5 @@ public final class SocialUi {
         Social s = Social.get();
         if (s != null && openedChat != null) s.open(null);
         openedChat = null;
-        pass.set("");
     }
 }
