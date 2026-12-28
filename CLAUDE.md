@@ -11,6 +11,13 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   fills `versions/` (Linux binary, .deb, Windows exe, Windows Setup) and writes signed updater files to `dist/vX.Y.Z/`.
   `PUBLISH=1` also creates the GitHub release. Publish only with the user's OK. "Upload everywhere" means: the release,
   a push to `main`, the Flatpak files and the website.
+- Leave older files in `versions/` alone.
+- Building by hand, if needed:
+  - Linux: `cargo build --release --features gui --bins` → `target/release/stclient-gui`.
+  - Windows (from Linux, mingw): `cargo build --release --features gui --bin stclient-gui --target x86_64-pc-windows-gnu`
+    → `target/x86_64-pc-windows-gnu/release/stclient-gui.exe` (`build.rs` embeds `assets/icon.ico` with windres).
+    This LTO build can take over 10 minutes: run it in the background.
+  - The Windows Setup installer is built with NSIS `makensis` from `packaging/windows/installer.nsi`.
 - After publishing: download every release file again and compare its SHA-256 with `dist/`; check the manifest's hashes;
   point `packaging/flatpak/io.github.BananaLordYT.STClient.yml` at the new Linux binary (url + sha256); add a `<release>`
   to the metainfo XML and validate it; commit and push.
