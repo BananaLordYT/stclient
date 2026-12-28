@@ -254,7 +254,10 @@ fn remove_link(at: &Path) -> Result<()> {
     if !is_link(at) { bail!("{} is not a link", at.display()); }
     #[cfg(windows)]
     {
-        if std::fs::metadata(at).map(|m| m.is_dir()).unwrap_or(false) || std::fs::read_link(at).map(|t| t.is_dir()).unwrap_or(false) {
+        // the link's own attribute, not its target: a folder link stays one when its target is gone
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        if std::fs::symlink_metadata(at).map(|m| m.file_attributes() & DIRECTORY != 0).unwrap_or(false) {
             return std::fs::remove_dir(at).with_context(|| format!("removing the link {}", at.display()));
         }
     }

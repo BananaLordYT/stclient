@@ -140,6 +140,13 @@ fn project(i: u32) -> mods::Project {
     }
 }
 
+/// An upload with everything long: title, several lines of description, many versions, every loader.
+fn long_upload() -> Value {
+    json!({"id": "00000000-0000-0000-0000-0000000000a2", "title": "A very long upload title ".repeat(3), "kind": "resourcepack", "version": "1.2.3-beta+mc1.21", "status": "published",
+        "description": format!("First line\n{}the very last words", "a long description that does not fit ".repeat(12)), "downloads": 3,
+        "mc_versions": stclient::detect::releases_or_builtin(&[]), "loaders": stclient::detect::LOADERS})
+}
+
 fn fill_samples(app: &mut App) {
     let me_id = "00000000-0000-0000-0000-000000000001";
     let friend = |name: &str, status: &str| json!({"id": format!("id-{name}"), "username": name, "status": status, "activity": "Create", "last_seen": chrono_now_iso(),
@@ -224,7 +231,8 @@ fn fill_samples(app: &mut App) {
     app.content.started = true;
     app.content.results = (1..6).map(project).collect();
     app.content.detail = Some(project(2));
-    app.content.uploads = Some(vec![json!({"id": "u1", "title": "Upload", "kind": "mod", "version": "1.0", "description": "d", "downloads": 3, "mc_versions": ["1.20.1"]})]);
+    app.content.uploads = Some(vec![json!({"id": "u1", "title": "Upload", "kind": "mod", "version": "1.0", "description": "d", "downloads": 3, "mc_versions": ["1.20.1"]}), long_upload()]);
+    app.content.mine = Some(Ok(vec![long_upload(), json!({"id": "u3", "title": "Gone", "kind": "shader", "version": "v2", "description": "", "status": "removed", "downloads": 0, "mc_versions": [], "loaders": []})]));
     app.content.can_apply = Some(true);
 
     app.counts = Counts { unread_messages: 3, pending_requests: 1, unread_notifications: 120 };
@@ -266,6 +274,22 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
         app.go(Section::Content);
         run_frames(app, ctx, 2);
     }
+    // my uploads, then the dialog for a new file and for editing one
+    app.content.mine_open = true;
+    app.content.mine_dirty = false;
+    at("Content my uploads");
+    run_frames(app, ctx, 2);
+    at("Content upload dialog");
+    app.content.form = Some(content::Form::default());
+    run_frames(app, ctx, 3);
+    let u = long_upload();
+    app.content.form = Some(content::Form { file: Some("/x/some-mod-with-a-rather-long-file-name-that-goes-on-and-on-1.20.1.jar".into()), kind: "mod".into(), title: s(&u, "title"), desc: s(&u, "description"),
+        version: "1".into(), targets: content::Targets::of(&u), notes: vec!["A note about this file that is long enough to need a second line in the dialog.".into(); 2], ..Default::default() });
+    run_frames(app, ctx, 3);
+    app.content.form.as_mut().unwrap().id = Some(s(&u, "id"));
+    run_frames(app, ctx, 3);
+    app.content.form = None;
+    app.content.mine_open = false;
     for t in [library::Tab::Default, library::Tab::Community, library::Tab::Manage] {
         app.lib.tab = t;
         app.lib.loaded = true;
@@ -329,8 +353,12 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     }
     app.admin.query.clear();
     app.admin.person = saved;
-    app.admin.edit = Some(admin::Edit { kind: "library".into(), id: "x".into(), name: "n".into(), desc: "d".into(), mc: "1.20.1".into(), loader: None, color: Some([1, 2, 3]) });
+    app.admin.edit = Some(admin::Edit { kind: "library".into(), id: "x".into(), name: "n".into(), desc: "d".into(), mc: "1.20.1".into(), loader: None, color: Some([1, 2, 3]), targets: Default::default() });
     run_frames(app, ctx, 2);
+    let e = app.admin.edit.as_mut().unwrap();
+    e.kind = "upload".into();
+    e.targets = content::Targets::of(&long_upload());
+    run_frames(app, ctx, 3);
     app.admin.edit = None;
 
     app.set.java_list = Some(vec![("/usr/bin/java".into(), 21, false)]);
@@ -796,4 +824,119 @@ fn social_mod_is_off_while_signed_out() {
     assert!(app.social_mod_on(), "signed in: the saved choice applies");
     app.settings.social_mod = false;
     assert!(!app.social_mod_on());
+}
+
+/// An app on the Community uploads tab, signed in, with sample data and no reload from the server.
+fn uploads_app(tag: &str) -> (App, egui::Context, Paths) {
+    let paths = data_dir(tag);
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.me_gen += 1;
+    app.set_me(Some(staff_me()));
+    fill_samples(&mut app);
+    app.content.tab = content::Tab::Community;
+    app.content.dirty = false;
+    app.go(Section::Content);
+    (app, ctx, paths)
+}
+
+/// Applies background results until `done` (at most five seconds).
+fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
+    for _ in 0..250 {
+        while let Ok(m) = app.rx.try_recv() { app.handle(m); }
+        if done(app) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the background work did not finish: {:?}", app.log.iter().rev().take(5).map(|l| l.text.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn picking_a_file_fills_in_the_upload_form() {
+    use std::io::Write;
+    let (mut app, _ctx, paths) = uploads_app("pickfile");
+    let jar = |name: &str, meta: &str| {
+        let f = paths.root.join(name);
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&f).unwrap());
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(meta.as_bytes()).unwrap();
+        z.finish().unwrap();
+        f
+    };
+    let one = jar("one.jar", r#"{"id":"one","name":"Mod One","version":"1.1","description":"First","depends":{"minecraft":["1.20.1","1.21"]}}"#);
+    let two = jar("two.jar", r#"{"id":"two","name":"Mod Two","version":"2.2","description":"Second","depends":{"minecraft":"1.21"}}"#);
+    app.content.form = Some(content::Form::default());
+    assert!(app.content.form.as_ref().unwrap().problem().is_some(), "no file yet");
+    content::pick_file(&mut app, one);
+    wait_for(&mut app, |a| !a.content.form.as_ref().unwrap().reading);
+    let f = app.content.form.as_mut().unwrap();
+    assert_eq!((f.kind.as_str(), f.title.as_str(), f.desc.as_str(), f.version.as_str()), ("mod", "Mod One", "First", "1.1"));
+    assert_eq!((f.targets.mc.clone(), f.targets.loaders.clone()), (vec!["1.21".to_string(), "1.20.1".into()], vec!["fabric".to_string()]));
+    assert_eq!(f.problem(), None, "ready to publish");
+    // another file: new details, but what the creator typed stays
+    f.title = "My own title".into();
+    content::pick_file(&mut app, two);
+    wait_for(&mut app, |a| !a.content.form.as_ref().unwrap().reading);
+    let f = app.content.form.as_mut().unwrap();
+    assert_eq!((f.title.as_str(), f.desc.as_str(), f.version.as_str()), ("My own title", "Second", "2.2"));
+    assert_eq!(f.targets.mc, ["1.21"]);
+    // the server only takes .jar files as mods
+    f.kind = "shader".into();
+    assert!(f.problem().unwrap().contains(".zip"));
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn my_uploads_can_be_edited_and_deleted() {
+    let (mut app, ctx, paths) = uploads_app("myuploads");
+    assert!(click_hooked(&mut app, &ctx, "my-uploads"));
+    assert!(app.content.mine_open);
+    app.content.mine_loading = true; // sample data only: no reload from the server mid-test
+    app.content.mine.as_mut().unwrap().as_mut().unwrap().truncate(1);
+    // Delete asks first
+    assert!(click_hooked(&mut app, &ctx, "upload-delete"));
+    assert!(app.confirm.take().expect("a confirmation is shown").danger);
+    assert_eq!(app.content.mine.as_ref().unwrap().as_ref().unwrap().len(), 1, "nothing happens before confirming");
+    // Edit opens with everything filled in
+    assert!(click_hooked(&mut app, &ctx, "upload-edit"));
+    let f = app.content.form.as_mut().expect("the edit dialog is open");
+    assert_eq!((f.targets.loaders.len(), f.version.as_str()), (4, "1.2.3-beta+mc1.21"));
+    f.title = "Shorter".into();
+    // this account has no session here, so saving fails: the form comes back with the changes
+    // (a client of its own, so that it does not wait for the requests made at start-up)
+    app.community = Arc::new(Mutex::new(Community::new(&paths, app.http.clone())));
+    assert!(click_hooked(&mut app, &ctx, "form-submit"));
+    assert!(app.content.form.is_none());
+    wait_for(&mut app, |a| a.content.form.is_some());
+    assert_eq!(app.content.form.as_ref().unwrap().title, "Shorter");
+    // signing out closes it all
+    app.set_me(None);
+    assert!(app.content.form.is_none() && app.content.mine.is_none() && !app.content.mine_open);
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn upload_descriptions_are_one_line_with_the_full_text_on_hover() {
+    let (mut app, ctx, paths) = uploads_app("onelinedesc");
+    app.content.uploads = Some(vec![long_upload()]);
+    // one frame, and all the text it shows
+    let frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))), time: Some(tick()), events, ..Default::default() };
+        let mut texts = vec![];
+        let _ = ctx.run(input, |ctx| { app.frame(ctx); texts = text_rects(ctx).concat().into_iter().map(|(_, t)| t).collect::<Vec<String>>(); });
+        texts
+    };
+    run_frames(&mut app, &ctx, 3);
+    let shown = frame(&mut app, vec![]);
+    let line = shown.iter().find(|t| t.starts_with("First line a long")).unwrap_or_else(|| panic!("the line break becomes a space: {shown:?}"));
+    assert!(line.ends_with('…'), "{line}");
+    assert!(!shown.iter().any(|t| t.contains("last words")));
+    let (rect, _) = ctx.data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(("test-hook", "upload-description")))).unwrap();
+    let mut hovered = frame(&mut app, vec![egui::Event::PointerMoved(rect.center())]);
+    for _ in 0..40 { hovered = frame(&mut app, vec![]); }
+    assert!(hovered.iter().any(|t| t.contains("last words")), "hovering shows the whole text");
+    let _ = std::fs::remove_dir_all(&paths.root);
 }

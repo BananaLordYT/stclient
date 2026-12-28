@@ -121,6 +121,12 @@ fn shares_single_files() {
     let e = cfg.get("options-txt").unwrap().clone();
     assert_eq!(std::fs::read_to_string(game(&p, "B").join("options.txt")).unwrap(), "fov:90", "B sees A's options");
     std::fs::write(game(&p, "B").join("options.txt"), "fov:70").unwrap();
+    if link_state(&p, "B", &e) == LinkState::Linked(Method::CopySync) {
+        // Windows without symlink rights: the change travels when B's game closes and A's starts
+        cfg.save(&p).unwrap();
+        after_exit(&p, "B");
+        before_launch(&p, "A");
+    }
     assert_eq!(std::fs::read_to_string(game(&p, "A").join("options.txt")).unwrap(), "fov:70", "one file for both");
     assert!(matches!(link_state(&p, "A", &e), LinkState::Linked(_)));
     let _ = std::fs::remove_dir_all(&p.root);

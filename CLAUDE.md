@@ -17,6 +17,8 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   - Windows (from Linux, mingw): `cargo build --release --features gui --bin stclient-gui --target x86_64-pc-windows-gnu`
     → `target/x86_64-pc-windows-gnu/release/stclient-gui.exe` (`build.rs` embeds `assets/icon.ico` with windres).
     This LTO build can take over 10 minutes: run it in the background.
+  - Windows (on Windows): rustup with the `x86_64-pc-windows-gnu` toolchain, and WinLibs GCC (`winget install
+    BrechtSanders.WinLibs.POSIX.UCRT`) in PATH, then the same `cargo` commands. For testing; releases come from Linux.
   - The Windows Setup installer is built with NSIS `makensis` from `packaging/windows/installer.nsi`.
 - After publishing: download every release file again and compare its SHA-256 with `dist/`; check the manifest's hashes;
   point `packaging/flatpak/io.github.BananaLordYT.STClient.yml` at the new Linux binary (url + sha256); add a `<release>`
@@ -43,6 +45,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 ## Layout
 - Launcher library: `src/` — `auth.rs` (Microsoft sign-in), `community.rs` (Supabase REST/RPC/functions client,
   uploads, library, social, admin), `library.rs` (publish/install community instances), `mods.rs` (Modrinth/CurseForge),
+  `detect.rs` (what an uploaded file is: kind, loaders, Minecraft versions; `PACK_FORMATS` needs new releases),
   `migrate.rs` (+ `migrate/tests.rs`, "Copy to New Version"), `social_mod.rs` (adds the in-game mod at every launch),
   `instance.rs`, `launch.rs`, `loader.rs`, `install.rs`, `java.rs`, `updater.rs` (signed self-update), `shared.rs`
   (Shared Storage), `realtime.rs`, `archive.rs`, `discord.rs`, `skin.rs`, `crash.rs`, `device.rs`.
@@ -70,6 +73,10 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   the launcher writes a 25-minute token to `<game>/config/stclient/launcher-session.json` (refreshed every 5 minutes,
   removed on exit or sign-out, written at once on sign-in).
 - Admin → People lists every account (newest first) with a filter box.
+
+- Forge/NeoForge: the official installer runs headless (`src/loader.rs`); its last failure is in
+  `cache/installers/*.failed.log`. To test without touching real data: `STCLIENT_DATA_DIR=<empty folder> stclient instance
+  create T 1.18.2`, `… instance loader T forge`, `… launch T --offline` (the CLI, `cargo build --bin stclient`).
 
 ## The in-game mod (`mod/`)
 - `core` (Java 8, Gson: Social state, Api, Session, Http), `ui` (immediate-mode toolkit: Im, TextField, SocialUi,
@@ -118,13 +125,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   1.20.x is enough; Mod Menu checks on one icon-row version and one big-"Mods"-button version).
 - Stop only processes you started. Don't play sound in tests (`ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy`).
 
-## Open work (asked for on 2026-12-28, not started)
-1. A 404 page for the website (`~/stclient_site/404.html`, surge serves it).
-2. Community uploads (`src/bin/gui/pages/content.rs` `publish_dialog`, `Community::publish`): auto-detect kind, loader(s)
-   and Minecraft version(s) from the file (fabric.mod.json, quilt.mod.json, META-INF/mods.toml / neoforge.mods.toml,
-   pack.mcmeta pack_format, shaders/, modrinth.index.json, CurseForge manifest.json); several versions allowed;
-   prefill title/version/description; everything editable.
-3. Creators get "My uploads": delete, rename, change description, edit Minecraft versions/loaders/version. RLS already
-   allows owners to PATCH/DELETE `/rest/v1/uploads?id=eq.X` (the `protect_upload` trigger guards file columns).
-4. Browsing uploads: description on one line, cut with "…", full text on hover.
-Then tests, 1.0.2 release, upload everywhere.
+## Open work (asked for on 2026-12-28)
+1. A 404 page for the website (`~/stclient_site/404.html`, surge serves it). Linux PC.
+2. Release 1.0.2 and upload everywhere, after the in-game tests. Linux PC. The community uploads work (detection,
+   "My uploads", one-line descriptions) is done and in `main`; see 1.0.2 in `docs/COMPLETION_REPORT.md`.

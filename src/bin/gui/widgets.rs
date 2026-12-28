@@ -46,6 +46,24 @@ pub fn trunc(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
+/// Longer text on a single line, cut with "…" when it does not fit; hovering then shows all of it.
+pub fn one_line(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let text = text.trim();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut job = egui::text::LayoutJob::simple_singleline(line, egui::TextStyle::Body.resolve(ui.style()), color);
+    job.wrap = egui::text::TextWrapping { max_width: ui.available_width().max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let cut = galley.elided || text.contains('\n');
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    if !cut { return resp; }
+    resp.on_hover_ui(|ui| {
+        // very long texts get a wider tooltip, so that they still fit on the screen
+        ui.set_max_width(if text.len() > 1200 { 800.0 } else { 460.0 });
+        ui.label(text);
+    })
+}
+
 pub fn subtle(p: &Palette) -> egui::Frame {
     egui::Frame::none().fill(p.card_hover).rounding(8.0).inner_margin(10.0)
 }

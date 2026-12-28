@@ -47,6 +47,13 @@ fn subst(s: &str, vars: &HashMap<&str, String>) -> String {
     s
 }
 
+/// Forge and NeoForge load Minecraft themselves and skip the vanilla jar on the classpath by its file
+/// name, which they expect to be "<their version id>.jar". Here it is "<Minecraft version>.jar"; without
+/// this the game stops with "Module minecraft contains package ..., module _1._18._2 exports package ...".
+fn skip_vanilla_jar(arg: String, jar_id: &str) -> String {
+    if arg.starts_with("-DignoreList=") { format!("{arg},{jar_id}.jar") } else { arg }
+}
+
 pub fn build_command(paths: &Paths, inst: &Instance, meta: &VersionMeta, acct: &Account, java: &Path) -> Result<Command> {
     let vdir = paths.version_dir(&meta.jar_id);
     let sep = if cfg!(windows) { ";" } else { ":" };
@@ -101,7 +108,7 @@ pub fn build_command(paths: &Paths, inst: &Instance, meta: &VersionMeta, acct: &
         .arg(format!("-Xms{}M", inst.min_ram_mb))
         .arg(format!("-Xmx{}M", inst.max_ram_mb))
         .args(&inst.jvm_args)
-        .args(jvm.iter().map(|a| subst(a, &vars)))
+        .args(jvm.iter().map(|a| skip_vanilla_jar(subst(a, &vars), &meta.jar_id)))
         .arg(&meta.main_class)
         .args(game.iter().map(|a| subst(a, &vars)));
     Ok(cmd)
@@ -185,10 +192,8 @@ pub async fn java_for(paths: &Paths, http: &reqwest::Client, inst: &Instance, re
     if let Some(p) = &inst.java_path { return Ok(p.clone()); }
     let settings = java::Settings::load(paths);
     if let Some(p) = settings.path_for(required) { return Ok(p); }
-    let all = java::detect(paths);
-    if let Some(j) = java::pick(&all, required) { return Ok(j.path.clone()); }
-    eprintln!("Java {required} not found; downloading a built-in Java {required}");
-    java::download_runtime(paths, http, required, None).await
+    let exact = inst.loader.as_ref().map_or(false, |l| matches!(l.kind.as_str(), "forge" | "neoforge"));
+    java::find_or_download(paths, http, required, exact).await
 }
 
 pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str, offline: bool, username: &str, opts: LaunchOpts) -> Result<GameExit> {
@@ -322,4 +327,15 @@ pub async fn run_instance_with(paths: &Paths, http: &reqwest::Client, name: &str
             .map(|(_, p)| p)
     });
     Ok(GameExit { status, killed, secs, crash_report })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forge_skips_the_vanilla_jar_under_its_real_name() {
+        assert_eq!(skip_vanilla_jar("-DignoreList=asm,1.18.2-forge-40.3.0.jar".into(), "1.18.2"), "-DignoreList=asm,1.18.2-forge-40.3.0.jar,1.18.2.jar");
+        assert_eq!(skip_vanilla_jar("-Xss1M".into(), "1.18.2"), "-Xss1M");
+    }
 }

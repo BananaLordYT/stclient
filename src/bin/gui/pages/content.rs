@@ -2,7 +2,7 @@
 use crate::{arr, s, widgets, App, Msg};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
-use stclient::{instance::Instance, library, mods::{self, Kind, Project, Source}};
+use stclient::{detect::{self, Detected}, instance::Instance, library, mods::{self, Kind, Project, Source}};
 use widgets::ToastKind;
 
 #[derive(PartialEq, Clone, Copy, Default, Debug)]
@@ -29,15 +29,97 @@ pub struct State {
     // community uploads
     pub uploads: Option<Vec<Value>>,
     pub up_query: String,
-    pub publish_open: bool,
-    pub pub_file: Option<std::path::PathBuf>,
-    pub pub_title: String,
-    pub pub_desc: String,
-    pub pub_kind: String,
-    pub pub_version: String,
+    /// The open dialog: publishing a new file, or editing one of my uploads.
+    pub form: Option<Form>,
+    pub mine_open: bool,
+    pub mine: Option<Result<Vec<Value>, String>>,
+    pub mine_dirty: bool,
+    pub mine_loading: bool,
     pub apply_msg: String,
     pub can_apply: Option<bool>,
 }
+
+impl State {
+    /// Signed in or out: "My uploads" and an open form belong to the account before.
+    pub fn account_changed(&mut self) {
+        self.mine = None;
+        self.mine_open = false;
+        self.mine_loading = false;
+        self.form = None;
+    }
+}
+
+/// Minecraft versions and loaders being edited (`targets_editor`).
+#[derive(Default, Clone)]
+pub struct Targets {
+    pub mc: Vec<String>,
+    pub loaders: Vec<String>,
+    typed: String,
+    error: Option<String>,
+}
+
+impl Targets {
+    /// From a row of the uploads table.
+    pub fn of(u: &Value) -> Self { Self { mc: strings(&u["mc_versions"]), loaders: strings(&u["loaders"]), ..Default::default() } }
+}
+
+#[derive(Default, Clone)]
+pub struct Form {
+    /// Some = editing this upload; None = publishing `file`.
+    pub id: Option<String>,
+    pub file: Option<std::path::PathBuf>,
+    /// The picked file is being read.
+    pub reading: bool,
+    pub too_big: bool,
+    pub kind: String,
+    pub title: String,
+    pub desc: String,
+    pub version: String,
+    pub targets: Targets,
+    pub notes: Vec<String>,
+    /// What was last filled in by itself. Text the creator changed is not replaced by another file's.
+    pub auto: Detected,
+}
+
+impl Form {
+    fn edit(u: &Value) -> Self {
+        Self { id: Some(s(u, "id")), kind: s(u, "kind"), title: s(u, "title"), desc: s(u, "description"), version: s(u, "version"), targets: Targets::of(u), ..Default::default() }
+    }
+
+    pub fn fill(&mut self, d: Detected) {
+        for (cur, was, new) in [(&mut self.title, &self.auto.title, &d.title), (&mut self.desc, &self.auto.description, &d.description), (&mut self.version, &self.auto.version, &d.version)] {
+            if cur.trim().is_empty() || cur == was { *cur = new.clone(); }
+        }
+        self.kind = d.kind.clone();
+        self.targets = Targets { mc: d.mc_versions.clone(), loaders: d.loaders.clone(), ..Default::default() };
+        self.notes = d.notes.clone();
+        self.auto = d;
+    }
+
+    /// Why this cannot be published or saved yet.
+    pub fn problem(&self) -> Option<String> {
+        if self.id.is_none() {
+            let Some(f) = &self.file else { return Some("Choose a file first.".into()) };
+            if self.reading { return Some("Reading the file…".into()); }
+            if self.too_big { return Some("This file is larger than 50 MB.".into()); }
+            if self.kind.is_empty() { return Some("Choose what kind of file this is.".into()); }
+            let ext = f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let allowed = detect::extensions(&self.kind);
+            if !allowed.contains(&ext.as_str()) { return Some(format!("A {} must be a .{} file.", kind_label(&self.kind).to_lowercase(), allowed.join(" or ."))); }
+        }
+        let title = self.title.trim().chars().count();
+        if title < 3 { return Some("The title needs at least 3 characters.".into()); }
+        if title > detect::MAX_TITLE { return Some(format!("The title is too long ({title} of {} characters).", detect::MAX_TITLE)); }
+        let desc = self.desc.trim().chars().count();
+        if desc > detect::MAX_DESCRIPTION { return Some(format!("The description is too long ({desc} of {} characters).", detect::MAX_DESCRIPTION)); }
+        if self.version.trim().is_empty() { return Some("Enter a version number.".into()); }
+        None
+    }
+}
+
+fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() }
+
+fn kind_label(k: &str) -> String { if k == "resourcepack" { "Resource pack".into() } else { super::cap(k) } }
 
 fn kind_of(t: Tab) -> Kind { match t { Tab::ResourcePacks => Kind::Resourcepack, Tab::Shaders => Kind::Shader, _ => Kind::Mod } }
 
@@ -277,12 +359,21 @@ fn load_uploads(app: &mut App) {
 fn community(app: &mut App, ui: &mut egui::Ui) {
     let p = app.p;
     if app.online == Some(false) { widgets::empty_state(ui, &p, "No internet connection.", "Community uploads need a connection."); return; }
+    if app.content.mine_open {
+        my_uploads(app, ui);
+        form_dialog(app, ui.ctx());
+        return;
+    }
     if app.content.uploads.is_none() || app.content.dirty { app.content.dirty = false; load_uploads(app); }
     ui.horizontal(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut app.content.up_query).hint_text("🔍 Search uploads").desired_width(260.0));
         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() { load_uploads(app); }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if app.is_creator() && widgets::primary(ui, &p, "+ Upload").clicked() { app.content.publish_open = true; }
+            if !app.is_creator() { return; }
+            if widgets::primary(ui, &p, "+ Upload").clicked() { app.content.form = Some(Form::default()); }
+            let r = ui.button("My uploads");
+            widgets::test_hook(ui, "my-uploads", &r);
+            if r.clicked() { app.content.mine_open = true; app.content.mine_dirty = true; }
         });
     });
     // creator application
@@ -312,71 +403,257 @@ fn community(app: &mut App, ui: &mut egui::Ui) {
         for u in list {
             widgets::card(&p).inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(&u, "title")).strong());
-                            ui.label(RichText::new(super::cap(&s(&u, "kind"))).small().color(p.secondary));
-                            ui.label(RichText::new(format!("v{}", s(&u, "version"))).small().color(p.weak));
-                        });
-                        ui.label(RichText::new(s(&u, "description").chars().take(200).collect::<String>()).color(p.weak));
-                        let mc: Vec<String> = u["mc_versions"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
-                        ui.label(RichText::new(format!("⬇ {} · {}", u["downloads"].as_u64().unwrap_or(0), mc.join(", "))).small().color(p.weak));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.me.is_some() && ui.small_button("⚑").on_hover_text("Report").clicked() { app.report = Some(("upload".into(), s(&u, "id"), s(&u, "title"))); }
-                        super::likes::button(app, ui, "upload", &s(&u, "id"), u["likes"].as_u64().unwrap_or(0), &s(&u, "creator_id"), false);
-                        if widgets::primary_if(ui, &p, "Install", target(app).is_some()).clicked() {
-                            let (paths, id, title) = (app.paths.clone(), s(&u, "id"), s(&u, "title"));
-                            let inst = target(app).unwrap();
-                            app.cm("Install", move |c| async move {
-                                let item = library::install_upload(&paths, &mut *c.lock().await, &inst, &id).await?;
-                                Instance::record(&paths, &inst.name, vec![item])
-                            }, move |a, ()| { a.refresh(); a.toast(ToastKind::Success, format!("Installed {title}")); });
-                        }
-                    });
-                });
+                ui.horizontal(|ui| widgets::row_with_actions(ui, egui::Align::Center, |ui| {
+                    if app.me.is_some() && ui.small_button("⚑").on_hover_text("Report").clicked() { app.report = Some(("upload".into(), s(&u, "id"), s(&u, "title"))); }
+                    super::likes::button(app, ui, "upload", &s(&u, "id"), u["likes"].as_u64().unwrap_or(0), &s(&u, "creator_id"), false);
+                    if widgets::primary_if(ui, &p, "Install", target(app).is_some()).clicked() {
+                        let (paths, id, title) = (app.paths.clone(), s(&u, "id"), s(&u, "title"));
+                        let inst = target(app).unwrap();
+                        app.cm("Install", move |c| async move {
+                            let item = library::install_upload(&paths, &mut *c.lock().await, &inst, &id).await?;
+                            Instance::record(&paths, &inst.name, vec![item])
+                        }, move |a, ()| { a.refresh(); a.toast(ToastKind::Success, format!("Installed {title}")); });
+                    }
+                }, |ui| upload_info(ui, &p, &u)));
             });
             ui.add_space(5.0);
         }
     });
-    publish_dialog(app, ui.ctx());
+    form_dialog(app, ui.ctx());
 }
 
-fn publish_dialog(app: &mut App, ctx: &egui::Context) {
-    if !app.content.publish_open { return; }
-    let p = app.p;
-    let mut open = true;
-    let mut go = false;
-    if app.content.pub_kind.is_empty() { app.content.pub_kind = "mod".into(); app.content.pub_version = "1.0.0".into(); }
-    egui::Window::new("Upload to STClient").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-        ui.set_width(420.0);
+/// Title, one line of description, and what the upload is for.
+fn upload_info(ui: &mut egui::Ui, p: &crate::theme::Palette, u: &Value) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        widgets::trunc(ui, RichText::new(s(u, "title")).strong());
+        let desc = s(u, "description");
+        if !desc.trim().is_empty() {
+            let r = widgets::one_line(ui, &desc, p.weak);
+            widgets::test_hook(ui, "upload-description", &r);
+        }
         ui.horizontal(|ui| {
-            if ui.button("Choose file…").clicked() { app.content.pub_file = rfd::FileDialog::new().add_filter("Mod / pack", &["jar", "zip", "mrpack"]).pick_file(); }
-            ui.label(app.content.pub_file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "no file (max 50 MB)".into()));
+            ui.label(RichText::new(kind_label(&s(u, "kind"))).small().color(p.secondary));
+            let mut parts = vec![format!("v{}", s(u, "version").trim_start_matches(['v', 'V'])), format!("⬇ {}", u["downloads"].as_u64().unwrap_or(0))];
+            let loaders: Vec<String> = strings(&u["loaders"]).iter().map(|l| super::cap(l)).collect();
+            if !loaders.is_empty() { parts.push(loaders.join(", ")); }
+            let mc = strings(&u["mc_versions"]);
+            if !mc.is_empty() { parts.push(mc.join(", ")); }
+            widgets::trunc(ui, RichText::new(parts.join(" · ")).small().color(p.weak));
         });
-        ui.add(egui::TextEdit::singleline(&mut app.content.pub_title).hint_text("title"));
-        ui.add(egui::TextEdit::multiline(&mut app.content.pub_desc).hint_text("description").desired_rows(3));
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("pubkind").selected_text(super::cap(&app.content.pub_kind)).show_ui(ui, |ui| {
-                for k in ["mod", "resourcepack", "shader", "modpack"] { ui.selectable_value(&mut app.content.pub_kind, k.to_string(), super::cap(k)); }
-            });
-            ui.add(egui::TextEdit::singleline(&mut app.content.pub_version).desired_width(80.0));
-        });
-        let inst = target(app);
-        ui.label(RichText::new(format!("Minecraft {} · {}", inst.as_ref().map(|i| i.mc_version.clone()).unwrap_or_default(),
-            inst.as_ref().and_then(|i| i.loader.as_ref().map(|l| l.kind.clone())).unwrap_or_else(|| "any loader".into()))).small().color(p.weak));
-        let ok = app.content.pub_file.is_some() && app.content.pub_title.trim().len() >= 3;
-        if widgets::primary_if(ui, &p, "Publish", ok).clicked() { go = true; }
     });
-    if go {
-        let f = app.content.pub_file.take().unwrap();
-        let (t, d, k, v) = (app.content.pub_title.clone(), app.content.pub_desc.clone(), app.content.pub_kind.clone(), app.content.pub_version.clone());
-        let inst = target(app);
-        let mcs: Vec<String> = inst.as_ref().map(|i| vec![i.mc_version.clone()]).unwrap_or_default();
-        let loaders: Vec<String> = inst.and_then(|i| i.loader.map(|l| vec![l.kind])).unwrap_or_default();
-        app.cm("Upload", move |c| async move { c.lock().await.publish(&f, &k, &t, &d, &v, &mcs, &loaders).await },
-            |a, _| { a.content.pub_title.clear(); a.content.pub_desc.clear(); a.content.dirty = true; a.toast(ToastKind::Success, "Published"); });
-        app.content.publish_open = false;
-    } else if !open { app.content.publish_open = false; }
+}
+
+// ------------------------------------------------------------------ my uploads
+
+fn load_mine(app: &mut App) {
+    app.content.mine_dirty = false;
+    app.content.mine_loading = true;
+    let (c, gen) = (app.community.clone(), app.me_gen);
+    app.spawn(async move {
+        let r = c.lock().await.my_uploads().await;
+        Msg::Apply(Box::new(move |a: &mut App| {
+            if a.me_gen != gen { return; } // another account by now
+            a.content.mine_loading = false;
+            a.content.mine = Some(r.map(arr).map_err(|e| crate::friendly(&e)));
+        }))
+    });
+}
+
+fn my_uploads(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.p;
+    if (app.content.mine.is_none() || app.content.mine_dirty) && !app.content.mine_loading { load_mine(app); }
+    ui.horizontal(|ui| {
+        if ui.button("← All uploads").clicked() { app.content.mine_open = false; }
+        ui.label(RichText::new("My uploads").strong().size(16.0));
+        if app.content.mine_loading { ui.spinner(); }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.is_creator() && widgets::primary(ui, &p, "+ Upload").clicked() { app.content.form = Some(Form::default()); }
+        });
+    });
+    ui.add_space(6.0);
+    let list = match app.content.mine.clone() {
+        None => return widgets::skeleton_cards(ui, &p, 3, 64.0),
+        Some(Err(e)) => {
+            widgets::empty_state(ui, &p, "Could not load your uploads", &e);
+            ui.vertical_centered(|ui| if ui.button("Try again").clicked() { app.content.mine = None; });
+            return;
+        }
+        Some(Ok(list)) => list,
+    };
+    egui::ScrollArea::vertical().id_salt("my-uploads").auto_shrink([false, false]).show(ui, |ui| {
+        if list.is_empty() { widgets::empty_state(ui, &p, "You have not uploaded anything yet", "Press + Upload to share a mod, resource pack, shader or modpack."); }
+        for u in list {
+            widgets::card(&p).inner_margin(10.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| widgets::row_with_actions(ui, egui::Align::Center, |ui| {
+                    if u["status"] == "removed" {
+                        ui.label(RichText::new("Removed by staff").small().color(p.danger));
+                        return;
+                    }
+                    let r = ui.button("🗑 Delete");
+                    widgets::test_hook(ui, "upload-delete", &r);
+                    if r.clicked() { ask_delete(app, &u); }
+                    let r = ui.button("✏ Edit");
+                    widgets::test_hook(ui, "upload-edit", &r);
+                    if r.clicked() { app.content.form = Some(Form::edit(&u)); }
+                }, |ui| upload_info(ui, &p, &u)));
+            });
+            ui.add_space(5.0);
+        }
+    });
+}
+
+fn ask_delete(app: &mut App, u: &Value) {
+    let (id, title) = (s(u, "id"), s(u, "title"));
+    app.ask(format!("Delete \"{title}\"?"), format!("\"{title}\" and its file are deleted for everyone. This cannot be undone. People who already installed it keep it."), "Delete", true, None, move |a, _| {
+        let gone = id.clone();
+        a.cm("Delete", move |c| async move { c.lock().await.delete_upload(&id).await }, move |a, ()| {
+            if let Some(Ok(l)) = a.content.mine.as_mut() { l.retain(|u| s(u, "id") != gone); }
+            a.content.uploads = None;
+            a.toast(ToastKind::Success, format!("Deleted {title}"));
+        });
+    });
+}
+
+// ------------------------------------------------------------------ publish / edit dialog
+
+pub fn pick_file(app: &mut App, file: std::path::PathBuf) {
+    let Some(form) = app.content.form.as_mut() else { return };
+    form.too_big = std::fs::metadata(&file).map_or(false, |m| m.len() > stclient::archive::MAX_PART);
+    form.reading = true;
+    form.notes.clear();
+    form.file = Some(file.clone());
+    let releases = app.versions.clone();
+    app.spawn(async move {
+        let f = file.clone();
+        let r = tokio::task::spawn_blocking(move || detect::detect(&f, &releases)).await.map_err(anyhow::Error::from).and_then(|r| r);
+        Msg::Apply(Box::new(move |a: &mut App| {
+            // the dialog may be closed, or show another file by now
+            let Some(form) = a.content.form.as_mut().filter(|f| f.file.as_ref() == Some(&file)) else { return };
+            form.reading = false;
+            match r {
+                Ok(d) => form.fill(d),
+                Err(e) => form.fill(Detected { version: "1.0.0".into(), notes: vec![format!("Could not read the file: {e:#}")], ..Default::default() }),
+            }
+        }))
+    });
+}
+
+/// Checkboxes for the loaders, and the Minecraft versions as buttons that remove them, with ways to add more.
+pub fn targets_editor(ui: &mut egui::Ui, p: &crate::theme::Palette, t: &mut Targets, releases: &[String]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Loaders");
+        for l in detect::LOADERS {
+            let mut on = t.loaders.iter().any(|x| x == l);
+            if ui.checkbox(&mut on, super::cap(l)).changed() { if on { t.loaders.push(l.into()); } else { t.loaders.retain(|x| x != l); } }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(format!("Minecraft versions ({})", t.mc.len()));
+        if !t.mc.is_empty() && ui.small_button("Remove all").clicked() { t.mc.clear(); }
+    });
+    let mut remove = None;
+    if !t.mc.is_empty() {
+        egui::ScrollArea::vertical().id_salt("mc-list").max_height(84.0).show(ui, |ui| ui.horizontal_wrapped(|ui| {
+            for v in &t.mc { if ui.small_button(format!("{v} ✖")).on_hover_text("Remove").clicked() { remove = Some(v.clone()); } }
+        }));
+    }
+    if let Some(v) = remove { t.mc.retain(|x| *x != v); }
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut t.typed).hint_text("1.21, 1.20-1.20.4 or 1.19.x").desired_width(190.0));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (ui.button("Add").clicked() || enter) && !t.typed.trim().is_empty() {
+            match detect::parse_versions(&t.typed, releases) {
+                Ok(v) => { t.mc.extend(v); detect::sort_versions(&mut t.mc); t.typed.clear(); t.error = None; }
+                Err(e) => t.error = Some(e),
+            }
+        }
+        egui::ComboBox::from_id_salt("mc-add").selected_text("choose…").height(260.0).show_ui(ui, |ui| {
+            for v in releases {
+                let has = t.mc.contains(v);
+                if ui.selectable_label(has, v).clicked() {
+                    if has { t.mc.retain(|x| x != v); } else { t.mc.push(v.clone()); detect::sort_versions(&mut t.mc); }
+                }
+            }
+        });
+    });
+    if let Some(e) = &t.error { ui.label(RichText::new(e).small().color(p.danger)); }
+}
+
+fn form_dialog(app: &mut App, ctx: &egui::Context) {
+    let p = app.p;
+    let releases = detect::releases_or_builtin(&app.versions);
+    let Some(form) = app.content.form.as_mut() else { return };
+    let (mut open, mut go, mut picked) = (true, false, None);
+    let new = form.id.is_none();
+    egui::Window::new(if new { "Upload to STClient" } else { "Edit upload" }).id(egui::Id::new("upload-form")).open(&mut open).collapsible(false).resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+        ui.set_width(460.0);
+        egui::ScrollArea::vertical().id_salt("form-scroll").max_height((ctx.screen_rect().height() - 170.0).max(200.0)).show(ui, |ui| {
+            if new {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose file…").clicked() { picked = rfd::FileDialog::new().add_filter("Mod / pack", &["jar", "zip", "mrpack"]).pick_file(); }
+                    if form.reading { ui.spinner(); }
+                    let name = form.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned());
+                    widgets::trunc(ui, name.unwrap_or_else(|| "no file (max 50 MB)".into()));
+                });
+                if form.file.is_none() { ui.label(RichText::new("The details below are filled in from the file. You can change all of them.").small().color(p.weak)); }
+                for n in &form.notes { ui.label(RichText::new(format!("⚠ {n}")).small().color(p.warn)); }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Type");
+                if new {
+                    let label = if form.kind.is_empty() { "choose…".into() } else { kind_label(&form.kind) };
+                    egui::ComboBox::from_id_salt("pubkind").selected_text(label).show_ui(ui, |ui| {
+                        for k in ["mod", "resourcepack", "shader", "modpack"] { ui.selectable_value(&mut form.kind, k.to_string(), kind_label(k)); }
+                    });
+                } else { ui.label(kind_label(&form.kind)); }
+                ui.label("Version");
+                ui.add(egui::TextEdit::singleline(&mut form.version).hint_text("1.0.0").desired_width(130.0));
+            });
+            ui.label("Title");
+            ui.add(egui::TextEdit::singleline(&mut form.title).desired_width(f32::INFINITY));
+            ui.label("Description");
+            egui::ScrollArea::vertical().id_salt("form-desc").max_height(110.0).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut form.desc).desired_rows(4).desired_width(f32::INFINITY));
+            });
+            targets_editor(ui, &p, &mut form.targets, &releases);
+        });
+        ui.add_space(6.0);
+        let problem = form.problem();
+        ui.horizontal(|ui| {
+            let r = widgets::primary_if(ui, &p, if new { "Publish" } else { "Save" }, problem.is_none());
+            widgets::test_hook(ui, "form-submit", &r);
+            if r.clicked() { go = true; }
+            if let Some(m) = &problem { widgets::trunc(ui, RichText::new(m).small().color(p.weak)); }
+        });
+    });
+    if let Some(f) = picked { pick_file(app, f); }
+    if go { submit(app); } else if !open { app.content.form = None; }
+}
+
+/// Publishes or saves the open form. If that fails, the form comes back with everything still in it.
+fn submit(app: &mut App) {
+    let Some(form) = app.content.form.take() else { return };
+    let (c, gen) = (app.community.clone(), app.me_gen);
+    app.spawn(async move {
+        let (title, desc, version, t) = (form.title.trim(), form.desc.trim(), form.version.trim(), &form.targets);
+        let r = match (&form.id, &form.file) {
+            (Some(id), _) => c.lock().await.update_upload(id, title, desc, version, &t.mc, &t.loaders).await,
+            (None, Some(f)) => c.lock().await.publish(f, &form.kind, title, desc, version, &t.mc, &t.loaders).await.map(|_| ()),
+            (None, None) => Err(anyhow::anyhow!("choose a file first")),
+        };
+        Msg::Apply(Box::new(move |a: &mut App| match r {
+            Ok(()) => {
+                a.content.uploads = None;
+                a.content.mine_dirty = true;
+                a.toast(ToastKind::Success, if form.id.is_some() { "Saved" } else { "Published" });
+            }
+            Err(e) => {
+                a.toast(ToastKind::Error, format!("{}: {}", if form.id.is_some() { "Edit" } else { "Upload" }, crate::friendly(&e)));
+                if a.me_gen == gen && a.content.form.is_none() { a.content.form = Some(form); }
+            }
+        }))
+    });
 }

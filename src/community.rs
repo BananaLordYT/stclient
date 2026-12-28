@@ -227,6 +227,32 @@ impl Community {
         Ok(v[0]["id"].as_str().unwrap_or("?").to_string())
     }
 
+    /// My own uploads, newest first, including ones staff removed.
+    pub async fn my_uploads(&mut self) -> Result<Value> {
+        let uid = self.uid()?;
+        self.req(Method::GET, "/rest/v1/uploads", &[
+            ("select", "id,kind,title,description,version,mc_versions,loaders,downloads,status,created_at".into()),
+            ("creator_id", format!("eq.{uid}")), ("order", "created_at.desc".into()), ("limit", "500".into()),
+        ], None, None).await
+    }
+    /// Changes the texts, version, Minecraft versions and loaders of my own upload. The file stays the same.
+    pub async fn update_upload(&mut self, id: &str, title: &str, description: &str, version: &str, mc_versions: &[String], loaders: &[String]) -> Result<()> {
+        let uid = self.uid()?;
+        let v = self.req(Method::PATCH, "/rest/v1/uploads", &[("id", format!("eq.{}", clean_uuid(id)?)), ("creator_id", format!("eq.{uid}")), ("select", "id".into())],
+            Some(json!({"title": title, "description": description, "version": version, "mc_versions": mc_versions, "loaders": loaders})),
+            Some("return=representation")).await?;
+        if v.as_array().map_or(true, |a| a.is_empty()) { bail!("this upload no longer exists, or it is not yours"); }
+        Ok(())
+    }
+    /// Deletes my own upload for everyone; the server then removes its file.
+    pub async fn delete_upload(&mut self, id: &str) -> Result<()> {
+        let uid = self.uid()?;
+        let v = self.req(Method::DELETE, "/rest/v1/uploads", &[("id", format!("eq.{}", clean_uuid(id)?)), ("creator_id", format!("eq.{uid}")), ("select", "id".into())],
+            None, Some("return=representation")).await?;
+        if v.as_array().map_or(true, |a| a.is_empty()) { bail!("this upload no longer exists, or it is not yours"); }
+        Ok(())
+    }
+
     /// Downloads an upload, verifying its SHA-256. `dest_for(kind)` picks the folder. Returns the file and its metadata.
     pub async fn download(&mut self, upload_id: &str, dest_for: impl Fn(&str) -> std::path::PathBuf) -> Result<Downloaded> {
         let id = clean_uuid(upload_id)?;
@@ -896,6 +922,55 @@ impl Community {
     pub async fn admin_delete_role(&mut self, id: &str) -> Result<()> {
         self.req(Method::DELETE, "/rest/v1/roles", &[("id", format!("eq.{}", clean_uuid(id)?))], None, None).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod my_uploads_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    const ID: &str = "00000000-0000-0000-0000-0000000000a1";
+
+    /// Runs `call` against a server that gives one answer; returns the result and the request it got.
+    fn with_server<T>(answer: &'static str, call: impl FnOnce(&tokio::runtime::Runtime, &mut Community) -> T) -> (T, String) {
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = Community {
+            url: format!("http://{}", srv.local_addr().unwrap()), key: "k".into(), http: reqwest::Client::new(), session_path: Default::default(),
+            session: Some(Session { access_token: "t".into(), refresh_token: "r".into(), expires_at: now() + 3600, user_id: "me".into() }),
+        };
+        let got = std::thread::spawn(move || {
+            let (mut s, _) = srv.accept().unwrap();
+            let (mut req, mut buf) = (String::new(), [0u8; 4096]);
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                let Some((head, body)) = req.split_once("\r\n\r\n") else { continue };
+                let len = head.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+                if n == 0 || body.len() >= len { break; }
+            }
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+            req
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let r = call(&rt, &mut c);
+        (r, got.join().unwrap())
+    }
+
+    #[test]
+    fn edits_and_deletes_only_my_own_upload() {
+        let edit = |rt: &tokio::runtime::Runtime, c: &mut Community| rt.block_on(c.update_upload(ID, "T", "D", "2", &["1.21".into(), "1.20.1".into()], &["fabric".into()]));
+        let (r, req) = with_server(r#"[{"id":"x"}]"#, edit);
+        r.unwrap();
+        assert!(req.starts_with(&format!("PATCH /rest/v1/uploads?id=eq.{ID}&creator_id=eq.me&")), "{req}");
+        let body: Value = serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"title": "T", "description": "D", "version": "2", "mc_versions": ["1.21", "1.20.1"], "loaders": ["fabric"]}));
+        let (r, req) = with_server(r#"[{"id":"x"}]"#, |rt, c| rt.block_on(c.delete_upload(ID)));
+        r.unwrap();
+        assert!(req.starts_with(&format!("DELETE /rest/v1/uploads?id=eq.{ID}&creator_id=eq.me&")), "{req}");
+        // nothing matched (not mine, or gone): an error instead of a false "Saved"
+        assert!(with_server("[]", edit).0.is_err());
+        assert!(with_server("[]", |rt, c| rt.block_on(c.delete_upload(ID))).0.is_err());
     }
 }
 

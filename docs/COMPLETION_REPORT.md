@@ -1,4 +1,4 @@
-# STClient 1.0.1 — completion report
+# STClient 1.0.2 — completion report
 
 This is the state of the work, what was checked and how, and what still has to be done
 outside the code (deploying the backend, publishing a release).
@@ -131,6 +131,24 @@ outside the code (deploying the backend, publishing a release).
   display with software OpenGL.
 - Not checked: the pause-menu button and in-game pop-ups while inside a world (the self-test stays on the
   title screen); Minecraft 26.1–26.3 have no build yet; the Windows console change was compiled, not run on Windows.
+
+## 1.0.2
+- Community uploads: picking a file detects what it is (mod, resource pack, shader, modpack), its loaders and
+  every Minecraft version it supports, and fills in the title, version and description (`src/detect.rs`).
+  Everything can be changed before publishing. A file that is too big or of the wrong type is refused before uploading.
+  Pack formats are translated with a built-in table (up to 26.4.1): add new Minecraft releases to `PACK_FORMATS`.
+- "My uploads" for creators: edit the title, description, version number, Minecraft versions and loaders, or delete
+  the upload. If publishing or saving fails, the dialog comes back with everything still in it.
+- Browsing uploads: the description is one line, cut with "…", with the full text on hover; loaders are shown too.
+- Admin → People → Edit keeps all Minecraft versions and loaders of an upload (it used to save only the first).
+- Forge and NeoForge games start again: they stopped at once with "Module minecraft contains package …" because the
+  vanilla jar was loaded a second time (`skip_vanilla_jar` in `src/launch.rs`).
+- Installing Forge/NeoForge is reliable: the installer's libraries are downloaded by STClient first (checked and
+  retried), a failed installer is tried again, and the error says why it failed and where the full log is.
+- Forge/NeoForge get exactly the Java they need (1.18.2: Java 17, not a newer one); it is downloaded when missing.
+- NeoForge for Minecraft 26.x is found (its versions are numbered 26.4.1.x, not 4.1.x).
+- Shared Storage on Windows: a folder link whose shared folder is gone can be repaired (it failed before).
+- Builds and tests also run on Windows; the .exe icon is embedded when the project's folder name has spaces.
 
 ## 1.0.1
 - Microsoft sign-in works out of the box: STClient's Azure app, approved by Microsoft for Minecraft,

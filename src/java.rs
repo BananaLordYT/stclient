@@ -58,6 +58,21 @@ pub fn pick(installs: &[JavaInstall], required: u32) -> Option<&JavaInstall> {
     installs.iter().find(|j| j.major == required).or_else(|| installs.iter().find(|j| j.major > required))
 }
 
+/// An installed Java for `required`, or a built-in one that is downloaded now. With `exact`, a newer
+/// Java is only used when the right one cannot be downloaded: Forge often breaks on newer versions.
+pub async fn find_or_download(paths: &Paths, http: &reqwest::Client, required: u32, exact: bool) -> anyhow::Result<PathBuf> {
+    let all = detect(paths);
+    let found = pick(&all, required);
+    if let Some(j) = found.filter(|j| good_enough(j.major, required, exact)) { return Ok(j.path.clone()); }
+    eprintln!("Java {required} not found; downloading a built-in Java {required}");
+    match (download_runtime(paths, http, required, None).await, found) {
+        (Err(e), Some(j)) => { eprintln!("Java {required}: {e:#}; using Java {}", j.major); Ok(j.path.clone()) }
+        (r, _) => r,
+    }
+}
+
+fn good_enough(major: u32, required: u32, exact: bool) -> bool { major == required || (!exact && major > required) }
+
 // ---------------- settings (Settings -> Java) ----------------
 
 /// Global Java preferences, stored in java.json in the data folder.
@@ -183,4 +198,17 @@ pub fn remove_builtin(paths: &Paths, exe: &std::path::Path) -> anyhow::Result<()
         .ok_or_else(|| anyhow::anyhow!("only built-in Java can be removed here"))?;
     std::fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forge_gets_exactly_the_java_it_needs() {
+        assert!(good_enough(17, 17, true) && good_enough(17, 17, false));
+        assert!(good_enough(25, 17, false), "vanilla and Fabric run on newer Java");
+        assert!(!good_enough(25, 17, true), "Forge 1.18.2 does not get Java 25");
+        assert!(!good_enough(8, 17, false));
+    }
 }

@@ -526,6 +526,7 @@ impl App {
         self.admin.dirty = true;
         self.social.dirty = true;
         self.lib.loaded = false;
+        self.content.account_changed();
         if signed { self.send_presence(); self.poll_counts(); } else { self.counts = Counts::default(); }
         // signed in while a game runs: give its STClient Social mod the session now, not at the next 5-minute refresh
         if signed && self.playing.is_some() { self.hand_off_session(); }

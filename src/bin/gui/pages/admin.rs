@@ -38,7 +38,9 @@ pub struct State {
     pub vb_new: (String, String),
 }
 
-pub struct Edit { pub kind: String, pub id: String, pub name: String, pub desc: String, pub mc: String, pub loader: Option<String>, pub color: Option<[u8; 3]> }
+pub struct Edit { pub kind: String, pub id: String, pub name: String, pub desc: String, pub mc: String, pub loader: Option<String>, pub color: Option<[u8; 3]>,
+    /// Uploads: every Minecraft version and loader (Library entries have one of each, above).
+    pub targets: super::content::Targets }
 
 fn reload(app: &mut App) {
     app.admin.dirty = false;
@@ -304,9 +306,9 @@ fn people(app: &mut App, ui: &mut egui::Ui) {
                     }
                     if ui.small_button("✏ Edit").clicked() {
                         let color = item["banner_color"].as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]);
-                        let mc = if kind == "library" { s(item, "mc_version") } else { item["mc_versions"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).unwrap_or("").to_string() };
-                        let loader = if kind == "library" { item["loader"].as_str().map(String::from) } else { item["loaders"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).map(String::from) };
-                        app.admin.edit = Some(Edit { kind: kind.into(), id: s(item, "id"), name: title.clone(), desc: s(item, "description"), mc, loader, color });
+                        let mc = s(item, "mc_version");
+                        let loader = item["loader"].as_str().map(String::from);
+                        app.admin.edit = Some(Edit { kind: kind.into(), id: s(item, "id"), name: title.clone(), desc: s(item, "description"), mc, loader, color, targets: super::content::Targets::of(item) });
                     }
                 });
             });
@@ -342,14 +344,16 @@ fn log_line(app: &App, ui: &mut egui::Ui, l: &Value) {
 
 fn edit_dialog(app: &mut App, ctx: &egui::Context) {
     let p = app.p;
+    let releases = stclient::detect::releases_or_builtin(&app.versions);
     let Some(e) = app.admin.edit.as_mut() else { return };
     let (mut save, mut open) = (false, true);
     egui::Window::new("Edit creation").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.label("Name"); ui.text_edit_singleline(&mut e.name);
         ui.label("Description"); ui.add(egui::TextEdit::multiline(&mut e.desc).desired_rows(4));
-        ui.horizontal(|ui| { ui.label("Minecraft"); ui.add(egui::TextEdit::singleline(&mut e.mc).desired_width(90.0)); ui.label("Loader"); super::loader_combo(ui, "editloader", &mut e.loader); });
-        if e.kind == "library" {
+        if e.kind != "library" { super::content::targets_editor(ui, &p, &mut e.targets, &releases); }
+        else {
+            ui.horizontal(|ui| { ui.label("Minecraft"); ui.add(egui::TextEdit::singleline(&mut e.mc).desired_width(90.0)); ui.label("Loader"); super::loader_combo(ui, "editloader", &mut e.loader); });
             ui.horizontal(|ui| {
                 let mut use_c = e.color.is_some();
                 ui.checkbox(&mut use_c, "Solid banner colour");
@@ -367,7 +371,7 @@ fn edit_dialog(app: &mut App, ctx: &egui::Context) {
                 let col = e.color.map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 g.admin_edit_library(&e.id, e.name.trim(), e.desc.trim(), &e.mc, e.loader.as_deref().unwrap_or(""), col.as_deref(), None).await
             } else {
-                g.admin_edit_upload(&e.id, e.name.trim(), e.desc.trim(), &[e.mc.clone()], &e.loader.into_iter().collect::<Vec<_>>()).await
+                g.admin_edit_upload(&e.id, e.name.trim(), e.desc.trim(), &e.targets.mc, &e.targets.loaders).await
             }
         });
         if let Some(i) = pid { reload_person_later(app, i); }

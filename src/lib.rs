@@ -2,6 +2,7 @@ pub mod archive;
 pub mod banners;
 pub mod auth;
 pub mod community;
+pub mod detect;
 pub mod device;
 pub mod discord;
 pub mod download;
