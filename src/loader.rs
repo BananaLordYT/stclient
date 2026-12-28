@@ -43,6 +43,9 @@ pub async fn install_loader(
     version: Option<&str>,
     java_override: Option<PathBuf>,
 ) -> Result<Loader> {
+    // one at a time: two installers writing the same libraries make each other fail
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let vanilla = install::install_version(paths, http, mc, false).await?;
     let (version_id, loader_version) = match kind {
         LoaderKind::Fabric => install_meta_loader(paths, http, FABRIC_META, "Fabric", mc, version).await?,

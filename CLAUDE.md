@@ -77,6 +77,8 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 - Forge/NeoForge: the official installer runs headless (`src/loader.rs`); its last failure is in
   `cache/installers/*.failed.log`. To test without touching real data: `STCLIENT_DATA_DIR=<empty folder> stclient instance
   create T 1.18.2`, `… instance loader T forge`, `… launch T --offline` (the CLI, `cargo build --bin stclient`).
+- Real modpack check: `STCLIENT_DATA_DIR=<empty folder> STCLIENT_TEST_PACK=<file.mrpack> cargo test --lib live_two_imports --
+  --ignored --nocapture` imports it twice at once and compares the files.
 
 ## The in-game mod (`mod/`)
 - `core` (Java 8, Gson: Social state, Api, Session, Http), `ui` (immediate-mode toolkit: Im, TextField, SocialUi,

@@ -42,15 +42,16 @@ pub fn files(v: &Value) -> (Vec<(String, String, Option<String>, Option<u64>)>, 
 
 /// Imports `file` as instance `name`. Returns the instance and warnings (files that were skipped).
 pub async fn import(paths: &Paths, http: &reqwest::Client, file: &Path, name: &str) -> Result<(Instance, Vec<String>)> {
-    let tmp = paths.cache().join(format!("mrpack-{}", std::process::id()));
+    let tmp = paths.scratch("mrpack");
+    let mut created = None;
+    let res = import_from(paths, http, file, name, &tmp, &mut created).await;
     let _ = std::fs::remove_dir_all(&tmp);
-    let res = import_from(paths, http, file, name, &tmp).await;
-    let _ = std::fs::remove_dir_all(&tmp);
-    if res.is_err() && Instance::dir(paths, name).exists() { let _ = Instance::delete(paths, name); }
+    // only what this import made is removed, never another instance with that name
+    if let (Err(_), Some(n)) = (&res, created) { let _ = Instance::delete(paths, &n); }
     res
 }
 
-async fn import_from(paths: &Paths, http: &reqwest::Client, file: &Path, name: &str, tmp: &Path) -> Result<(Instance, Vec<String>)> {
+async fn import_from(paths: &Paths, http: &reqwest::Client, file: &Path, name: &str, tmp: &Path, created: &mut Option<String>) -> Result<(Instance, Vec<String>)> {
     {
         let task = crate::progress::start(format!("Unpacking {}", file.file_name().unwrap_or_default().to_string_lossy()), 0);
         let (f, t) = (file.to_path_buf(), tmp.to_path_buf());
@@ -60,8 +61,12 @@ async fn import_from(paths: &Paths, http: &reqwest::Client, file: &Path, name: &
         .context("the modpack index is damaged")?;
     let (_, mc, loader) = read_index(&idx)?;
     let (list, mut warnings) = files(&idx);
+    // overrides, then client-only overrides on top
+    let bundled: Vec<_> = ["overrides", "client-overrides"].iter().map(|d| tmp.join(d)).filter(|d| d.is_dir()).collect();
 
-    let mut inst = Instance::create(paths, name, &mc, 4096)?;
+    // the name may have been taken while unpacking
+    let mut inst = Instance::create(paths, &Instance::unique_name(paths, name), &mc, 4096)?;
+    *created = Some(inst.name.clone());
     install::install_version(paths, http, &mc, false).await?;
     if let Some((kind, ver)) = &loader {
         inst.loader = Some(loader::install_loader(paths, http, *kind, &mc, Some(ver), None).await
@@ -74,35 +79,20 @@ async fn import_from(paths: &Paths, http: &reqwest::Client, file: &Path, name: &
     let jobs: Vec<Job> = list.into_iter().map(|(rel, url, sha1, size)| Job { url, dest: game.join(rel), sha1, size }).collect();
     download_all(http, jobs, true, "Downloading modpack files").await?;
 
-    // overrides, then client-only overrides on top
-    for dir in ["overrides", "client-overrides"] {
-        let src = tmp.join(dir);
-        if !src.is_dir() { continue; }
-        for e in walkdir(&src) {
-            let rel = e.strip_prefix(&src)?;
-            if !allowed_rel(rel) { warnings.push(format!("{}: not allowed", rel.display())); continue; }
-            let to = game.join(rel);
-            if let Some(p) = to.parent() { std::fs::create_dir_all(p)?; }
-            std::fs::copy(&e, &to).with_context(|| format!("copying {}", rel.display()))?;
-        }
-    }
+    for src in &bundled { copy_bundled(src, &game, &mut warnings)?; }
     Ok((inst, warnings))
 }
 
-fn walkdir(d: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = vec![];
-    let mut stack = vec![d.to_path_buf()];
-    while let Some(p) = stack.pop() {
-        for e in std::fs::read_dir(&p).into_iter().flatten().flatten() {
-            let path = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => stack.push(path),
-                Ok(t) if t.is_file() => out.push(path),
-                _ => {} // links are not followed
-            }
-        }
+/// Copies the files the pack carries itself. A folder that cannot be read is an error: a pack
+/// without its own mods and settings does not start.
+fn copy_bundled(src: &Path, game: &Path, warnings: &mut Vec<String>) -> Result<()> {
+    for (rel, _) in archive::list_files(src, &|_| false).context("reading the files inside the modpack")? {
+        if !allowed_rel(&rel) { warnings.push(format!("{}: not allowed", rel.display())); continue; }
+        let to = game.join(&rel);
+        if let Some(p) = to.parent() { std::fs::create_dir_all(p)?; }
+        std::fs::copy(src.join(&rel), &to).with_context(|| format!("copying {}", rel.display()))?;
     }
-    out
+    Ok(())
 }
 
 #[cfg(test)]
@@ -132,5 +122,56 @@ mod tests {
         assert!(read_index(&json!({"game": "other"})).is_err());
         let neo = read_index(&json!({"game": "minecraft", "dependencies": {"minecraft": "1.21.1", "neoforge": "21.1.77"}})).unwrap();
         assert!(matches!(neo.2, Some((LoaderKind::Neoforge, _))));
+    }
+
+    fn scratch_paths(what: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("stclient-mrpack-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        Paths { root }
+    }
+
+    #[test]
+    fn copies_the_packs_own_files() {
+        let p = scratch_paths("own");
+        let (src, game) = (p.root.join("overrides"), p.root.join("game"));
+        for f in ["mods/CTM-1.18.2-1.1.5+5.jar", "config/a/b.toml", "config/run.sh"] {
+            std::fs::create_dir_all(src.join(f).parent().unwrap()).unwrap();
+            std::fs::write(src.join(f), f).unwrap();
+        }
+        let mut w = vec![];
+        copy_bundled(&src, &game, &mut w).unwrap();
+        assert!(game.join("mods/CTM-1.18.2-1.1.5+5.jar").is_file() && game.join("config/a/b.toml").is_file());
+        assert!(!game.join("config/run.sh").exists());
+        assert_eq!(w.len(), 1, "{w:?}");
+        std::fs::remove_dir_all(&src).unwrap();
+        assert!(copy_bundled(&src, &game, &mut w).is_err(), "a vanished folder must not pass silently");
+        assert_ne!(p.scratch("mrpack"), p.scratch("mrpack"), "two imports never share a folder");
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_leaves_other_instances_alone() {
+        let p = scratch_paths("keep");
+        Instance::create(&p, "Pack", "1.18.2", 2048).unwrap();
+        let bad = p.root.join("bad.mrpack");
+        std::fs::write(&bad, "not a zip").unwrap();
+        assert!(import(&p, &reqwest::Client::new(), &bad, "Pack").await.is_err());
+        assert!(Instance::load(&p, "Pack").is_ok());
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
+
+    /// Imports a real pack twice at the same time: STCLIENT_TEST_PACK=<file> STCLIENT_DATA_DIR=<empty folder>.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_two_imports_at_once() {
+        std::env::var_os("STCLIENT_DATA_DIR").expect("set STCLIENT_DATA_DIR to an empty folder");
+        let (p, h) = (Paths::new().unwrap(), reqwest::Client::new());
+        let f = std::path::PathBuf::from(std::env::var_os("STCLIENT_TEST_PACK").expect("set STCLIENT_TEST_PACK"));
+        let (a, b) = tokio::join!(import(&p, &h, &f, "T"), import(&p, &h, &f, "T"));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_ne!(a.0.name, b.0.name);
+        let list = |i: &Instance| archive::list_files(&i.game_dir(&p), &|_| false).unwrap();
+        println!("{} files each; skipped: {:?}", list(&a.0).len(), a.1);
+        assert_eq!(list(&a.0), list(&b.0));
     }
 }

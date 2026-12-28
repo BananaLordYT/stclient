@@ -24,4 +24,12 @@ impl Paths {
     pub fn instances(&self) -> PathBuf { self.root.join("instances") }
     pub fn java(&self) -> PathBuf { self.root.join("java") }
     pub fn cache(&self) -> PathBuf { self.root.join("cache") }
+    /// A temporary folder no other running task uses (two imports at once must not share one).
+    pub fn scratch(&self, what: &str) -> PathBuf { self.cache().join(format!("{what}-{}-{}", std::process::id(), unique())) }
+}
+
+/// A number used once per run of the program.
+pub fn unique() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

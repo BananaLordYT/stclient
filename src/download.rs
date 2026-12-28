@@ -42,7 +42,7 @@ async fn fetch_one(http: &reqwest::Client, job: &Job) -> Result<()> {
                 if &sha1_hex(&bytes) != h { bail!("hash mismatch"); }
             }
             let mut part = job.dest.clone().into_os_string();
-            part.push(".part");
+            part.push(format!(".{}.part", crate::paths::unique())); // two downloads of one file must not share it
             let part = PathBuf::from(part);
             tokio::fs::write(&part, &bytes).await?;
             tokio::fs::rename(&part, &job.dest).await?;

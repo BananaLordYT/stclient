@@ -55,10 +55,9 @@ pub struct PublishMeta {
     pub is_default: bool,
 }
 
-/// Turns a modpack archive into a folder of game files + a project list. Returns (folder, url mods).
-fn unpack_modpack(paths: &Paths, archive_path: &Path) -> Result<(PathBuf, Vec<Value>)> {
-    let tmp = paths.cache().join(format!("publish-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+/// Turns a modpack archive into a folder of game files (inside `tmp`) + a project list. Returns (folder, url mods).
+fn unpack_modpack(tmp: &Path, archive_path: &Path) -> Result<(PathBuf, Vec<Value>)> {
+    let tmp = tmp.to_path_buf();
     let task = crate::progress::start("Reading modpack", 0);
     archive::extract(archive_path, &tmp, 4 << 30, |_| true, Some(&task))?;
     let mut list = vec![];
@@ -99,9 +98,10 @@ pub async fn publish_full(paths: &Paths, c: &mut Community, src: PublishSource, 
             [".minecraft", "minecraft"].iter().map(|g| d.join(g)).find(|g| g.is_dir()).unwrap_or_else(|| d.clone())
         }
         PublishSource::Archive(z) => {
-            let (r, list) = unpack_modpack(paths, z)?;
+            let tmp = paths.scratch("publish");
+            let (r, list) = unpack_modpack(&tmp, z).inspect_err(|_| { let _ = std::fs::remove_dir_all(&tmp); })?;
             mods_list = list;
-            cleanup = Some(paths.cache().join(format!("publish-{}", std::process::id())));
+            cleanup = Some(tmp);
             r
         }
     };
@@ -110,7 +110,7 @@ pub async fn publish_full(paths: &Paths, c: &mut Community, src: PublishSource, 
         let files = archive::list_files(&root, &skip)?;
         let parts = archive::plan_parts(files)?;
         if parts.len() > 40 { bail!("this instance is too large to publish ({} parts of 46 MB; the limit is 40)", parts.len()); }
-        let work = paths.cache().join(format!("parts-{}", std::process::id()));
+        let work = paths.scratch("parts");
         std::fs::create_dir_all(&work)?;
         let mut ids = vec![];
         let n = parts.len();
@@ -228,7 +228,7 @@ async fn install_into(paths: &Paths, http: &reqwest::Client, c: &mut Community, 
     // complete files (configs, resource packs, worlds, local mods ...)
     let parts = e["part_count"].as_u64().unwrap_or(0);
     if parts > 0 {
-        let tmp = paths.cache().join(format!("lib-{}", std::process::id()));
+        let tmp = paths.scratch("lib");
         for i in 0..parts {
             let zip = c.download_to(json!({"library_id": id, "part": i}), &tmp).await.with_context(|| format!("downloading part {}/{parts}", i + 1))?;
             let task = crate::progress::start(format!("Installing files {}/{parts}", i + 1), 0);

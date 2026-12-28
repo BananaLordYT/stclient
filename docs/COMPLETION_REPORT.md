@@ -147,6 +147,10 @@ outside the code (deploying the backend, publishing a release).
   retried), a failed installer is tried again, and the error says why it failed and where the full log is.
 - Forge/NeoForge get exactly the Java they need (1.18.2: Java 17, not a newer one); it is downloaded when missing.
 - NeoForge for Minecraft 26.x is found (its versions are numbered 26.4.1.x, not 4.1.x).
+- Importing a .mrpack twice at once no longer loses files: both imports used one temporary folder, so the one that ended
+  first took the pack's own mods and settings away from the other, silently. Every import, publish and download now has
+  its own temporary files, loaders are installed one at a time, a failed import removes only the instance it made, and
+  bundled files that cannot be read are an error.
 - Shared Storage on Windows: a folder link whose shared folder is gone can be repaired (it failed before).
 - Builds and tests also run on Windows; the .exe icon is embedded when the project's folder name has spaces.
 

@@ -466,7 +466,7 @@ pub fn import(paths: &Paths, c: &Candidate, name: &str, mc_version: &str, ram_mb
 
 /// Imports an STClient export ZIP (instance.json + game/) or a plain ZIP of a game folder.
 pub fn import_zip(paths: &Paths, zip: &Path, name: &str, mc_version: Option<&str>) -> Result<Instance> {
-    let tmp = paths.cache().join(format!("import-{}", std::process::id()));
+    let tmp = paths.scratch("import");
     let _ = std::fs::remove_dir_all(&tmp);
     let task = crate::progress::start(format!("Unpacking {}", zip.file_name().unwrap_or_default().to_string_lossy()), 0);
     let res = (|| -> Result<Instance> {
