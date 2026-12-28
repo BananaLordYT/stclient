@@ -35,3 +35,96 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 - Never print secrets or the user's email. Passwords and sign-ins are left to the user; tests use only the fake
   backend's test account.
 - The Flathub submission is the user's to do.
+
+---
+
+# Project knowledge (everything learned while building it)
+
+## Layout
+- Launcher library: `src/` — `auth.rs` (Microsoft sign-in), `community.rs` (Supabase REST/RPC/functions client,
+  uploads, library, social, admin), `library.rs` (publish/install community instances), `mods.rs` (Modrinth/CurseForge),
+  `migrate.rs` (+ `migrate/tests.rs`, "Copy to New Version"), `social_mod.rs` (adds the in-game mod at every launch),
+  `instance.rs`, `launch.rs`, `loader.rs`, `install.rs`, `java.rs`, `updater.rs` (signed self-update), `shared.rs`
+  (Shared Storage), `realtime.rs`, `archive.rs`, `discord.rs`, `skin.rs`, `crash.rs`, `device.rs`.
+- GUI: `src/bin/gui/main.rs` (App), pages in `src/bin/gui/pages/` (home, instances, game, content, library, social,
+  settings, admin, migrate, storage, likes, terms), tests in `src/bin/gui/tests.rs` (layout/overlap checks over every page).
+- Backend: `supabase/schema.sql` + numbered migrations (`migration_2` … `migration_10_username_32.sql`, all run by the
+  user), Edge Functions in `supabase/functions/` (account-register, cf-proxy, device-check, file-*, mc-login,
+  upload-init, upload-complete). Files live in Backblaze B2 behind presigned URLs. Project ref `yfnlozbmbbmiteomvycf`.
+  Deploy a function: `npx supabase@latest functions deploy <name> --no-verify-jwt --use-api --project-ref yfnlozbmbbmiteomvycf`
+  (the user runs it; it does not touch accounts).
+- Website: `~/stclient_site` on the Linux PC (not in this repo), deployed with `npx --no-install surge . stclient.run.place`.
+  Download buttons read the latest GitHub release at load time (`st-latest.js`), so a release needs no website deploy.
+  `st-chat.js` is the web chat; usernames 3–32 characters.
+- Packaging: `packaging/flatpak/` (yml + metainfo), `packaging/windows/installer.nsi`.
+
+## Facts and decisions
+- Microsoft client id (public, built in as the default): `3977b794-a71a-42d9-9fa5-8628865e3bb9`. Order: env var,
+  then `config.json` `ms_client_id`, then the default.
+- The Supabase publishable key and the Microsoft public client id may be in code; nothing else secret may.
+- Usernames are 3–32 characters (`[A-Za-z0-9_]`), enforced in the DB, the register function, the GUI and the website.
+- The Social mod is off while no STClient account is signed in (`App::social_mod_on`), and can be switched off in
+  Settings. It is hidden from mod lists, exports, publishing and migration (`social_mod::is_ours` / `is_ours_rel`).
+- The mod list cache is per launcher version: `cache/social-mod/<CURRENT>`.
+- Signed out, the mod shows "sign in in the STClient launcher" (no password ever typed in Minecraft). While a game runs,
+  the launcher writes a 25-minute token to `<game>/config/stclient/launcher-session.json` (refreshed every 5 minutes,
+  removed on exit or sign-out, written at once on sign-in).
+- Admin → People lists every account (newest first) with a filter box.
+
+## The in-game mod (`mod/`)
+- `core` (Java 8, Gson: Social state, Api, Session, Http), `ui` (immediate-mode toolkit: Im, TextField, SocialUi,
+  Overlay pop-ups, SelfTest, TitleLayout), and Loom modules in `mod/versions/<module>` sharing `versions/common.gradle`
+  (auto-discovered). `mod_version` in `mod/gradle.properties` (1.0.2). Jar labels: 26.4, 26.3, 26.2, 26.1,
+  1.21.9-1.21.11, 1.21.6-1.21.8, 1.21.5, 1.21.2-1.21.4, 1.21-1.21.1, 1.20.5-1.20.6, 1.20.2-1.20.4, 1.20-1.20.1,
+  1.19.3-1.19.4, 1.19-1.19.2, 1.17-1.18.2, 1.16-1.16.5, 1.14.4-1.15.2. `RANGES` in `src/social_mod.rs` maps versions to jars.
+- Every mixin handler is wrapped: `if (Social.broken) return; try { … } catch (Throwable t) { Social.failed(t); }`
+  so a mismatch disables the mod instead of crashing Minecraft.
+- Mixins: TitleScreen (STClient icon button in vanilla's icon row, kept symmetrical; badge), PauseScreen (button left of
+  "Back to Game"), Gui/Hud (pop-ups over gameplay), Minecraft.tick, Toast (reports how far vanilla toasts reach, so our
+  pop-ups stack below them; `require = 0`).
+- Version differences that matter:
+  - 26.1: `GuiGraphicsExtractor`, `extractRenderState`, `mc.screen`/`setScreen`.
+  - 26.2+: `mc.gui.screen()`/`setScreen()`, `Hud.isHidden()`; opening links differs (26.2 `Util.getPlatform().openUri`,
+    26.3 `Blaze3D.openUri`, reflection covers both).
+  - 26.3+: `RenderPipeline` moved to `com.mojang.renderpearl` (26.2 and 26.3 jars are not interchangeable); key codes are
+    SDL scancodes and the mouse buttons are SDL (left 1, middle 2, right 3); `McScreen` translates both (`uiKey`,
+    `uiMods`, `uiButton`).
+  - All 26.x: text input is gated; the screen calls `minecraft.onTextInputFocusChange(this, true/false)`.
+  - 26.4.1: `KeyEvent(int,int,int,boolean)`.
+  - Toasts: `ToastComponent$ToastInstance` up to 1.21.1 (array slots up to 1.18, `index`/`slotCount` from 1.19),
+    `ToastManager$ToastInstance` from 1.21.2 (`firstSlotIndex`/`occupiedSlotCount`, `extractRenderState` on 26.x).
+- Checks: `python3 mod/test-backend/refcheck.py` verifies each 26.x jar against every Minecraft release in its range
+  (classes, methods, fields, mixin targets) using Mojang's own jars.
+- In-game self-test (Linux, Xvfb): `bash mod/test-backend/run-all.sh <modules…>` (or `run-selftest.sh <module> :7`)
+  against `fake_supabase.py` on port 8791 (core unit test uses 8793). Reports in `mod/run/selftest/<module>/`.
+  It types, clicks and presses keys through Minecraft's real input, presses every button, checks × and Esc, signs out,
+  plays a singleplayer world on 26.3 and 1.20.1 (pop-up under a vanilla toast, pause button, ×). With Mod Menu:
+  `MODMENU=21.0.3:0.170.0+26.3 MODMENU_STYLE=icon …run-selftest.sh 26.3`,
+  `MODMENU=7.2.2:0.92.13+1.20.1 MODMENU_STYLE=classic …run-selftest.sh 1.20.1`.
+  The display renders in software, so the singleplayer versions take ~15 minutes; checks count frames, not time.
+  Fake backend test account: `tester` / `test-password-1` (fake only).
+- Open a visible test game: `DISPLAY=:0 ./gradlew :26.3:runClient` from `mod/` (remove `run/26.3/config/stclient/
+  launcher-session.json` first so it is not signed in to the fake backend).
+
+## Release history
+- 0.11.0 deleted (bad); 0.11.1; 1.0.0 (first stable, source public); 1.0.1 (2026-12-23: 26.3 crash fix, built-in
+  Microsoft sign-in, mod off while signed out, typing and clicks on 26.x, sign in through the launcher, pop-ups below
+  vanilla toasts, Admin People list). Older releases stay up.
+
+## Working with the user
+- They write short messages; act on them without long back-and-forth, then report plainly.
+- "done?" means: report what passed and what is still running, with times.
+- They want things uploaded everywhere when a batch is finished, and tested on real Minecraft first (testing down to
+  1.20.x is enough; Mod Menu checks on one icon-row version and one big-"Mods"-button version).
+- Stop only processes you started. Don't play sound in tests (`ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy`).
+
+## Open work (asked for on 2026-12-28, not started)
+1. A 404 page for the website (`~/stclient_site/404.html`, surge serves it).
+2. Community uploads (`src/bin/gui/pages/content.rs` `publish_dialog`, `Community::publish`): auto-detect kind, loader(s)
+   and Minecraft version(s) from the file (fabric.mod.json, quilt.mod.json, META-INF/mods.toml / neoforge.mods.toml,
+   pack.mcmeta pack_format, shaders/, modrinth.index.json, CurseForge manifest.json); several versions allowed;
+   prefill title/version/description; everything editable.
+3. Creators get "My uploads": delete, rename, change description, edit Minecraft versions/loaders/version. RLS already
+   allows owners to PATCH/DELETE `/rest/v1/uploads?id=eq.X` (the `protect_upload` trigger guards file columns).
+4. Browsing uploads: description on one line, cut with "…", full text on hover.
+Then tests, 1.0.2 release, upload everywhere.
