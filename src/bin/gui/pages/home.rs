@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             if stclient::updater::deb_install() { ui.label(RichText::new("Your system will ask for your password to install it.").small().color(p.weak)); }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Later").on_hover_text("It will be installed the next time STClient starts").clicked() { app.update.dismissed = true; }
+                            if ui.button("Later").on_hover_text("STClient asks again the next time it starts").clicked() { app.update.dismissed = true; }
                             let busy = app.update.installing;
                             if widgets::primary_if(ui, &p, if busy { "Installing…" } else { "Restart now" }, !busy).clicked() { app.restart_to_update(); }
                         });
@@ -65,7 +65,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Later").clicked() { app.update.dismissed = true; }
-                            if widgets::primary(ui, &p, "Download .deb").clicked() { super::open_url("https://stclient.run.place/downloads/direct-deb/"); }
+                            if widgets::primary(ui, &p, "Download .deb").clicked() { super::open_url("https://stclient.run.place/downloads/direct-deb/?update=1"); }
                         });
                     });
                 });

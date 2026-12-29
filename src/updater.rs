@@ -5,7 +5,7 @@
 //! manifests signed by the key in RELEASE_PUBKEY, then checks the SHA-256 of the downloaded build.
 //!
 //! Flow: check -> download (resumable) -> verify -> stage. A staged update is installed on "Restart now"
-//! or automatically on the next start. The running build is renamed to a backup (never overwritten
+//! or with "Update" in the small window at the next start. The running build is renamed to a backup (never overwritten
 //! before the new one is verified) and restored if the new build fails to start three times.
 use crate::paths::Paths;
 use anyhow::{bail, Context, Result};
@@ -130,19 +130,29 @@ pub async fn check(paths: &Paths, http: &reqwest::Client) -> Result<Option<Avail
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         bail!("no release has been published on GitHub ({repo}) yet");
     }
-    let rel: serde_json::Value = resp.error_for_status().context("could not reach GitHub releases")?.json().await?;
-    let tag = rel["tag_name"].as_str().unwrap_or("");
-    if !newer(tag, CURRENT) { return Ok(None); }
-    let url_of = |n: &str| rel["assets"].as_array().into_iter().flatten()
-        .find(|a| a["name"] == n).and_then(|a| a["browser_download_url"].as_str()).map(String::from);
-    let (Some(mu), Some(su)) = (url_of(MANIFEST), url_of(&format!("{MANIFEST}.sig"))) else {
-        bail!("release {tag} has no signed manifest; it cannot be installed automatically");
+    let (tag, mu, su) = if matches!(resp.status().as_u16(), 403 | 429) {
+        // GitHub allows 60 of these requests an hour per internet connection (a school or a shared network runs
+        // out quickly). The newest release's files can always be downloaded; the signature is checked all the same.
+        let url = format!("https://github.com/{repo}/releases/latest/download/{MANIFEST}");
+        (None, url.clone(), format!("{url}.sig"))
+    } else {
+        let rel: serde_json::Value = resp.error_for_status().context("could not reach GitHub releases")?.json().await?;
+        let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
+        if !newer(&tag, CURRENT) { return Ok(None); }
+        let url_of = |n: &str| rel["assets"].as_array().into_iter().flatten()
+            .find(|a| a["name"] == n).and_then(|a| a["browser_download_url"].as_str()).map(String::from);
+        let (Some(mu), Some(su)) = (url_of(MANIFEST), url_of(&format!("{MANIFEST}.sig"))) else {
+            bail!("release {tag} has no signed manifest; it cannot be installed automatically");
+        };
+        (Some(tag), mu, su)
     };
     let mbytes = http.get(&mu).send().await?.error_for_status()?.bytes().await?;
     let sig = http.get(&su).send().await?.error_for_status()?.text().await?;
     let m = verify_manifest(&mbytes, &sig)?;
     if !newer(&m.version, CURRENT) { return Ok(None); }
-    if semver(&m.version) != semver(tag) { bail!("release tag {tag} does not match its signed manifest ({})", m.version); }
+    if let Some(tag) = tag {
+        if semver(&m.version) != semver(&tag) { bail!("release tag {tag} does not match its signed manifest ({})", m.version); }
+    }
     // .deb installs take the .deb; releases without one fall back to the plain build (shown, not installed)
     let asset = m.assets.iter().find(|a| a.os == target_os() && a.arch == arch())
         .or_else(|| m.assets.iter().find(|a| a.os == os() && a.arch == arch())).cloned()
@@ -305,8 +315,8 @@ pub fn restart_into(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Call first thing at startup. Installs a staged update (and returns the new exe to restart into),
-/// or tracks the boot health of a freshly installed one, rolling back after three failed starts.
+/// Call first thing at startup. Tracks the boot health of a freshly installed update and rolls it back
+/// after three failed starts (returns the restored exe to restart into).
 pub fn on_startup(paths: &Paths) -> Option<PathBuf> {
     if let Ok(b) = std::fs::read(applied_path(paths)) {
         if let Ok(mut a) = serde_json::from_slice::<Applied>(&b) {
@@ -326,11 +336,7 @@ pub fn on_startup(paths: &Paths) -> Option<PathBuf> {
             }
         }
     }
-    if deb_install() { return None; } // a staged .deb is installed from the app (password prompt)
-    match install_staged(paths) {
-        Ok(p) => p,
-        Err(e) => { eprintln!("update: {e:#}"); None }
-    }
+    None
 }
 
 /// Call once the app is up and running: the update is good, the backup can go.

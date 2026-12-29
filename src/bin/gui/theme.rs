@@ -11,7 +11,7 @@ pub enum ThemeMode { #[default] System, Light, Dark }
 pub enum NavPos { #[default] Left, Right, Top, Bottom }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum FontChoice { #[default] Default, Minecraftia, Custom }
+pub enum FontChoice { #[default] Default, Minecraft, Minecraftia, Custom }
 
 /// Persisted GUI settings (<data dir>/gui.json). Unknown/old fields are ignored, missing ones default.
 #[derive(Serialize, Deserialize, Clone)]
@@ -209,6 +209,9 @@ pub fn apply(ctx: &egui::Context, st: &Settings) {
     });
 }
 
+/// "Minecraft" by CraftronGaming (free font), built into the launcher.
+const MINECRAFT_FONT: &[u8] = include_bytes!("../../../assets/fonts/Minecraft.ttf");
+
 pub fn fonts_dir(paths: &Paths) -> PathBuf { paths.root.join("fonts") }
 
 /// Minecraftia is not bundled (it is a third-party font). It is used when installed on the system
@@ -250,20 +253,29 @@ pub fn import_font(paths: &Paths, src: &Path, as_name: &str) -> anyhow::Result<P
     Ok(out)
 }
 
+/// Puts a font first for all text; the default fonts stay as fallback for symbols, accents and emoji it lacks.
+fn use_font(fonts: &mut egui::FontDefinitions, data: egui::FontData) {
+    fonts.font_data.insert("user".into(), data);
+    for fam in [FontFamily::Proportional, FontFamily::Monospace] { fonts.families.entry(fam).or_default().insert(0, "user".into()); }
+}
+
 /// Installs the selected font for all text. Returns an error message if the font could not be used.
 pub fn apply_font(ctx: &egui::Context, paths: &Paths, st: &Settings) -> Option<String> {
     let mut fonts = egui::FontDefinitions::default();
     let (path, label) = match st.font {
         FontChoice::Default => { ctx.set_fonts(fonts); return None; }
+        FontChoice::Minecraft => {
+            use_font(&mut fonts, egui::FontData::from_static(MINECRAFT_FONT));
+            ctx.set_fonts(fonts);
+            return None;
+        }
         FontChoice::Minecraftia => (find_minecraftia(paths), "Minecraftia"),
         FontChoice::Custom => (Some(custom_font_path(paths)).filter(|p| p.exists()), "custom font"),
     };
     let Some(path) = path else { ctx.set_fonts(fonts); return Some(format!("{label} is not installed; using the default font")); };
     match std::fs::read(&path) {
         Ok(bytes) => {
-            fonts.font_data.insert("user".into(), egui::FontData::from_owned(bytes));
-            // keep the default fonts as fallback for symbols/emoji the font lacks
-            for fam in [FontFamily::Proportional, FontFamily::Monospace] { fonts.families.entry(fam).or_default().insert(0, "user".into()); }
+            use_font(&mut fonts, egui::FontData::from_owned(bytes));
             ctx.set_fonts(fonts);
             None
         }

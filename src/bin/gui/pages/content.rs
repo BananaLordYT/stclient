@@ -143,12 +143,12 @@ pub fn search(app: &mut App, append: bool) {
     app.content.searching = true;
     app.content.dirty = false;
     app.spawn(async move {
-        let (projects, warnings) = mods::search_all(&h, key.as_deref(), src, &filter, off).await;
+        let (projects, warnings, more) = mods::search_all(&h, key.as_deref(), src, &filter, off).await;
         Msg::Apply(Box::new(move |a: &mut App| {
             a.content.searching = false;
-            a.content.more = projects.len() as u32 >= mods::PAGE / 2;
-            // skip duplicates (same project from a later page)
-            for p in projects { if !a.content.results.iter().any(|r| r.source == p.source && r.id == p.id) { a.content.results.push(p); } }
+            a.content.more = more;
+            // a later page can bring projects that are already listed
+            stclient::search::merge(&mut a.content.results, projects);
             a.content.warnings = warnings;
         }))
     });
@@ -233,7 +233,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
 fn installed_in(inst: Option<&Instance>, pr: &Project) -> bool {
     let src = match pr.source { Source::Modrinth => "modrinth", Source::CurseForge => "curseforge" };
-    inst.map_or(false, |i| i.installed.iter().any(|m| m.source == src && m.id == pr.id))
+    inst.map_or(false, |i| i.installed.iter().any(|m| (m.source == src && m.id == pr.id) || (m.source == "curseforge" && pr.also.contains(&m.id))))
 }
 
 fn result_row(app: &mut App, ui: &mut egui::Ui, pr: &Project, compat: Option<bool>, inst: Option<&Instance>) {

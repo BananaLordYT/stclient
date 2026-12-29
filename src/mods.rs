@@ -1,12 +1,15 @@
 //! Search and install mods, resource packs and shaders from Modrinth and CurseForge.
-use crate::{download::{download_all, Job}, instance::{InstalledMod, Instance}, paths::Paths};
+use crate::{download::{download_all, Job}, instance::{InstalledMod, Instance}, paths::Paths, search};
 use anyhow::{bail, Context, Result};
+use futures::future::join_all;
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 
 const MODRINTH: &str = "https://api.modrinth.com/v2";
 const CURSEFORGE: &str = "https://api.curseforge.com/v1";
 pub const PAGE: u32 = 20;
+/// How many Modrinth results are compared with CurseForge's to find projects that are on both.
+const POOL: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Source {
@@ -60,6 +63,8 @@ pub struct Project {
     /// Minecraft versions / loaders the project lists (for compatibility badges before installing).
     pub game_versions: Vec<String>,
     pub loaders: Vec<String>,
+    /// CurseForge ids of the same project, when the search found it on both sites.
+    pub also: Vec<String>,
 }
 
 const LOADERS: [&str; 5] = ["fabric", "quilt", "forge", "neoforge", "liteloader"];
@@ -173,7 +178,7 @@ async fn search_modrinth(http: &reqwest::Client, f: &Filter, offset: u32) -> Res
         }
     }
     let facets = serde_json::to_string(&facets)?;
-    let (limit, off) = (PAGE.to_string(), offset.to_string());
+    let (limit, off) = (POOL.to_string(), offset.to_string());
     let index = if f.query.is_empty() { "downloads" } else { "relevance" };
     let v: Value = http
         .get(format!("{MODRINTH}/search"))
@@ -191,6 +196,7 @@ async fn search_modrinth(http: &reqwest::Client, f: &Filter, offset: u32) -> Res
         categories: strs(&h["display_categories"]).into_iter().filter(|c| !LOADERS.contains(&c.as_str())).collect(),
         game_versions: strs(&h["versions"]),
         loaders: strs(&h["categories"]).into_iter().filter(|c| LOADERS.contains(&c.as_str())).collect(),
+        also: vec![],
     }).collect())
 }
 
@@ -242,35 +248,57 @@ async fn search_curseforge(http: &reqwest::Client, key: &str, f: &Filter, offset
                 .map(String::from).collect();
             v.sort(); v.dedup(); v
         },
+        also: vec![],
     }).collect())
 }
 
-/// Searches one or both sources; a failing source becomes a warning, not an error.
-pub async fn search_all(http: &reqwest::Client, cf_key: Option<&str>, source: Option<Source>, f: &Filter, offset: u32) -> (Vec<Project>, Vec<String>) {
+/// Searches one or both sources, in a few spellings of the search. A project that is on both is listed once.
+/// Returns the results, warnings (a failing source is a warning, not an error) and whether there are more pages.
+pub async fn search_all(http: &reqwest::Client, cf_key: Option<&str>, source: Option<Source>, f: &Filter, offset: u32) -> (Vec<Project>, Vec<String>, bool) {
+    let ways: Vec<Filter> = search::variants(&f.query).into_iter().map(|query| Filter { query, ..f.clone() }).collect();
+    let modrinth = async {
+        if source == Some(Source::CurseForge) { return vec![]; }
+        join_all(ways.iter().map(|w| search_modrinth(http, w, offset))).await
+    };
+    let curseforge = async {
+        let Some(k) = cf_key.filter(|_| source != Some(Source::Modrinth)) else { return vec![] };
+        // CurseForge finds parts of words by itself, so two spellings are enough
+        join_all(ways.iter().take(2).map(|w| search_curseforge(http, k, w, offset))).await
+    };
+    let (m, c) = tokio::join!(modrinth, curseforge);
+
     let mut warns = vec![];
-    let mut lists: Vec<Vec<Project>> = vec![];
-    if source.map_or(true, |x| x == Source::Modrinth) {
-        match search_modrinth(http, f, offset).await {
-            Ok(v) => lists.push(v),
-            Err(e) => warns.push(format!("Modrinth: {e:#}")),
-        }
+    let (m, m_err) = split_results(m);
+    if let Some(e) = m_err { warns.push(format!("Modrinth: {e:#}")); }
+    let (c, c_err) = split_results(c);
+    match c_err {
+        // the server has no CurseForge key yet (503) or the function isn't deployed (404): Modrinth only, quietly
+        Some(e) if cf_key == Some(CF_PROXY) && cf_unavailable(&e) => {}
+        Some(e) => warns.push(format!("CurseForge: {e:#}")),
+        None if cf_key.is_none() && source != Some(Source::Modrinth) => warns.push("CurseForge skipped".into()),
+        None => {}
     }
-    if source.map_or(true, |x| x == Source::CurseForge) {
-        match cf_key {
-            None => warns.push("CurseForge skipped".into()),
-            Some(k) => match search_curseforge(http, k, f, offset).await {
-                Ok(v) => lists.push(v),
-                // the server has no CurseForge key yet (503) or the function isn't deployed (404): Modrinth only, quietly
-                Err(e) if k == CF_PROXY && cf_unavailable(&e) => {}
-                Err(e) => warns.push(format!("CurseForge: {e:#}")),
-            },
-        }
-    }
+
+    let page = PAGE as usize;
+    let more = m.iter().any(|l| l.len() > page) || c.iter().any(|l| l.len() >= page);
+    let shown = search::interleave(m.iter().map(|l| l.iter().take(page).cloned().collect()).collect());
+    let pool = search::interleave(m);
+    // a CurseForge result that is also on Modrinth, even further down the list, is shown as that project
+    let c = search::interleave(c).into_iter().map(|p| match search::best_match(&pool, &p) {
+        Some(twin) => Project { also: vec![p.id.clone()], ..twin.clone() },
+        None => p,
+    }).collect();
     let mut out = vec![];
-    for i in 0..lists.iter().map(|l| l.len()).max().unwrap_or(0) {
-        for l in &lists { if let Some(p) = l.get(i) { out.push(p.clone()); } }
-    }
-    (out, warns)
+    search::merge(&mut out, search::interleave(vec![shown, c]));
+    search::rank(&mut out, &f.query);
+    (out, warns, more)
+}
+
+/// The lists that worked, and an error only when none did.
+fn split_results(all: Vec<Result<Vec<Project>>>) -> (Vec<Vec<Project>>, Option<anyhow::Error>) {
+    let (mut ok, mut err) = (vec![], None);
+    for r in all { match r { Ok(l) => ok.push(l), Err(e) => { err.get_or_insert(e); } } }
+    if ok.is_empty() { (ok, err) } else { (ok, None) }
 }
 
 // ---------------- install ----------------
@@ -527,5 +555,27 @@ mod cf_tests {
             assert_eq!(cf_key(&paths).as_deref(), Some("abc"), "a personal key wins");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    /// Real searches on both sites: `cargo test --lib live_search -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_search() {
+        let http = reqwest::Client::new();
+        for q in ["pickup villagers", "pick up villagers", "just enough items", "sodium", ""] {
+            let f = Filter { query: q.into(), kind: Kind::Mod, mc_version: Some("1.20.1".into()), loader: Some("forge".into()), category: None };
+            let t = std::time::Instant::now();
+            let (list, warns, more) = search_all(&http, Some(CF_PROXY), None, &f, 0).await;
+            println!("\n'{q}': {} results, more: {more}, {:.1}s, warnings {warns:?}", list.len(), t.elapsed().as_secs_f32());
+            for p in list.iter().take(8) { println!("  [{}] {} by {}{}", p.source.label(), p.title, p.author, if p.also.is_empty() { "" } else { " (on both)" }); }
+            assert!(!list.is_empty() && warns.is_empty());
+            for (i, a) in list.iter().enumerate() { for b in &list[i + 1..] { assert!(search::same_project(a, b).is_none(), "{} is listed twice", a.title); } }
+            let (one, ..) = search_all(&http, Some(CF_PROXY), Some(Source::CurseForge), &f, 0).await;
+            assert!(one.iter().all(|p| p.source == Source::CurseForge), "only the chosen site");
+        }
     }
 }

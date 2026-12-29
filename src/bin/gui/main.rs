@@ -4,6 +4,7 @@
 mod art;
 mod pages;
 mod theme;
+mod update_prompt;
 mod widgets;
 mod wizard;
 #[cfg(test)]
@@ -1174,7 +1175,7 @@ impl App {
 
 fn main() -> eframe::Result<()> {
     let paths = Paths::new().expect("no data directory");
-    // Install a staged update before any window opens (or roll back a broken one).
+    // An update that keeps failing to start is rolled back before any window opens.
     if let Some(exe) = updater::on_startup(&paths) {
         if updater::restart_into(&exe).is_ok() { return Ok(()); }
     }
@@ -1184,6 +1185,10 @@ fn main() -> eframe::Result<()> {
         let i = i.to_rgba8();
         Arc::new(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() })
     });
+    // a newer version is out: ask before the launcher opens
+    if let Some(exe) = update_prompt::run(&paths, icon.clone()) {
+        if updater::restart_into(&exe).is_ok() { return Ok(()); }
+    }
     let mut vb = egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([860.0, 560.0])

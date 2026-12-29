@@ -81,7 +81,7 @@ Section "STClient" SecMain
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "${WEBSITE}"
-  WriteRegStr HKCU "${UNINST_KEY}" "HelpLink" "${WEBSITE}/faq/"
+  WriteRegStr HKCU "${UNINST_KEY}" "HelpLink" "https://discord.gg/8AWtK6wBpB"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2

@@ -110,7 +110,7 @@ enum ImportCmd {
 #[derive(Subcommand)]
 enum UpdateCmd {
     Check,
-    /// Download and verify the update; it installs on the next start
+    /// Download and verify the update; STClient offers it at the next start
     Download,
     /// Install a downloaded update now
     Apply,
@@ -357,7 +357,7 @@ async fn main() -> Result<()> {
                     category: None,
                 };
                 let key = mods::cf_key(&paths);
-                let (results, warnings) = mods::search_all(&http, key.as_deref(), source, &filter, 0).await;
+                let (results, warnings, _) = mods::search_all(&http, key.as_deref(), source, &filter, 0).await;
                 for w in warnings { eprintln!("warning: {w}"); }
                 for p in results {
                     println!("[{}] {} by {}  ({} downloads)", p.source.label(), p.title, p.author, mods::fmt_count(p.downloads));
@@ -551,7 +551,7 @@ async fn main() -> Result<()> {
                 None => println!("STClient {} is up to date", updater::CURRENT),
             },
             UpdateCmd::Download => match updater::check(&paths, &http).await? {
-                Some(a) => { let s = updater::download(&paths, &http, &a).await?; println!("STClient {} downloaded and verified; it installs on the next start", s.version); }
+                Some(a) => { let s = updater::download(&paths, &http, &a).await?; println!("STClient {} downloaded and verified; STClient offers it at the next start", s.version); }
                 None => println!("STClient {} is up to date", updater::CURRENT),
             },
             UpdateCmd::Apply => match updater::install_staged(&paths)? {

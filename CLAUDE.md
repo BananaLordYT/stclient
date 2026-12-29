@@ -128,6 +128,6 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 - Stop only processes you started. Don't play sound in tests (`ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy`).
 
 ## Open work (asked for on 2026-12-28)
-1. A 404 page for the website (`~/stclient_site/404.html`, surge serves it). Linux PC.
-2. Release 1.0.2 and upload everywhere, after the in-game tests. Linux PC. The community uploads work (detection,
+1. (Done 2026-12-28: the website 404 page. The current website folder is `Desktop\stclient_site` on the Windows PC; the Linux PC's copy is out of date, do not publish it.)
+2. Release 1.0.3 (it includes 1.0.2, which was never published) and upload everywhere, after the in-game tests. Linux PC. The community uploads work (detection,
    "My uploads", one-line descriptions) is done and in `main`; see 1.0.2 in `docs/COMPLETION_REPORT.md`.

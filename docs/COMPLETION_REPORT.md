@@ -1,4 +1,4 @@
-# STClient 1.0.2 — completion report
+# STClient 1.0.3 — completion report
 
 This is the state of the work, what was checked and how, and what still has to be done
 outside the code (deploying the backend, publishing a release).
@@ -32,7 +32,7 @@ outside the code (deploying the backend, publishing a release).
 - Navigation on the Left (default), Right, Top or Bottom, saved. With Top navigation, each section's tabs
   move to the bottom of the content area.
 - Themes System (default) / Light / Dark, primary and secondary colours with presets, fonts Default /
-  Minecraftia (if installed or imported) / any uploaded TTF/OTF, block-letter "STCLIENT" title, compact
+  Minecraft (built in) / Minecraftia (if installed or imported) / any uploaded TTF/OTF, block-letter "STCLIENT" title, compact
   mode, background image with panel opacity (kept from 0.2), animations that can be switched off.
 - First-run wizard: STClient log in / register (Forgot password → Discord), Microsoft or local Minecraft
   account, first instance (recommended Library instance, create, Library, import), done. It is not shown
@@ -131,6 +131,21 @@ outside the code (deploying the backend, publishing a release).
   display with software OpenGL.
 - Not checked: the pause-menu button and in-game pop-ups while inside a world (the self-test stays on the
   title screen); Minecraft 26.1–26.3 have no build yet; the Windows console change was compiled, not run on Windows.
+
+## 1.0.3
+- Instances: a click on an instance opens its details; the three dots (or a right-click) open the menu.
+- Content search: word order, plurals and "pick up"/"pickup" no longer matter, and the closest names come first
+  (`src/search.rs`). A project that is on both Modrinth and CurseForge is listed once, and counts as installed whichever
+  site it was installed from. Projects that only share a name both stay.
+- When a newer version is out, a small window asks "Update" or "Later" before the launcher opens (`update_prompt.rs`).
+  Update downloads, verifies, installs and restarts; Later opens the launcher and asks again next time. Downloaded updates
+  are no longer installed without asking. The start waits at most 4 seconds for GitHub; the Flatpak never asks.
+- The "Minecraft" font (CraftronGaming, free) is built in as a choice in Settings; the default font is unchanged.
+- The FAQ page is gone from the website; the installer's and the Flatpak's help links go to Discord.
+- The update check also works when GitHub's hourly limit for a shared connection is used up.
+- Website downloads are counted by the website itself (`migration_11_site_downloads.sql`, to be run by the owner), starting
+  at 10 and without launcher updates; the launcher opens the download page with `?update=1`.
+- Tab names no longer break in two, and a long data folder path no longer pushes Settings wider.
 
 ## 1.0.2
 - Community uploads: picking a file detects what it is (mod, resource pack, shader, modpack), its loaders and

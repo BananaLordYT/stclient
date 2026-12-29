@@ -12,11 +12,11 @@ fn data_dir(tag: &str) -> Paths {
     Paths { root }
 }
 
-/// Simulated clock for test frames: always moves forward.
+/// Simulated clock for test frames: always moves forward. One per test: a clock shared by tests that run
+/// at the same time would jump between press and release, and a click would count as a long press.
 fn tick() -> f64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static T: AtomicU64 = AtomicU64::new(0);
-    10.0 + T.fetch_add(1, Ordering::Relaxed) as f64 * 0.05
+    thread_local!(static T: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    T.with(|t| { t.set(t.get() + 1); 10.0 + t.get() as f64 * 0.05 })
 }
 
 thread_local! {
@@ -136,7 +136,7 @@ fn project(i: u32) -> mods::Project {
         source: if i % 2 == 0 { mods::Source::Modrinth } else { mods::Source::CurseForge },
         id: format!("p{i}"), title: format!("Project {i} with a fairly long title"), description: "A description that is long enough to need truncation. ".repeat(6),
         author: "someone".into(), downloads: 1_234_567 * i as u64, url: "https://modrinth.com".into(), icon_url: None,
-        categories: vec!["optimization".into(), "utility".into()], game_versions: vec!["1.20.1".into(), "1.21".into()], loaders: vec!["fabric".into()],
+        categories: vec!["optimization".into(), "utility".into()], game_versions: vec!["1.20.1".into(), "1.21".into()], loaders: vec!["fabric".into()], also: vec![],
     }
 }
 
@@ -283,7 +283,7 @@ fn every_view(app: &mut App, ctx: &egui::Context) {
     app.content.form = Some(content::Form::default());
     run_frames(app, ctx, 3);
     let u = long_upload();
-    app.content.form = Some(content::Form { file: Some("/x/some-mod-with-a-rather-long-file-name-that-goes-on-and-on-1.20.1.jar".into()), kind: "mod".into(), title: s(&u, "title"), desc: s(&u, "description"),
+    app.content.form = Some(content::Form { file: Some("/x/some-mod-with-a-rather-long-file-name-that-goes-on-and-on-1.20.1.jar".into()), kind: "mod".into(), title: s(&u, "title").chars().take(50).collect(), desc: s(&u, "description"),
         version: "1".into(), targets: content::Targets::of(&u), notes: vec!["A note about this file that is long enough to need a second line in the dialog.".into(); 2], ..Default::default() });
     run_frames(app, ctx, 3);
     app.content.form.as_mut().unwrap().id = Some(s(&u, "id"));
@@ -770,8 +770,13 @@ fn chat_messages_show_sender_and_have_right_click_menus() {
 /// Draws every page at the smallest, default and a large window size, in each navigation layout,
 /// and fails if any two pieces of text are drawn on top of each other.
 #[test]
-fn no_text_is_drawn_over_other_text() {
-    let paths = data_dir("overlap");
+fn no_text_is_drawn_over_other_text() { check_text("overlap", theme::FontChoice::Default); }
+
+#[test]
+fn no_text_is_drawn_over_other_text_in_the_minecraft_font() { check_text("overlap-mc", theme::FontChoice::Minecraft); }
+
+fn check_text(tag: &str, font: theme::FontChoice) {
+    let paths = data_dir(tag);
     let mut st = Settings::default();
     st.setup_done = true;
     st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
@@ -781,6 +786,8 @@ fn no_text_is_drawn_over_other_text() {
     let mut app = App::build(&ctx, paths.clone());
     app.set_me(Some(staff_me()));
     fill_samples(&mut app);
+    app.settings.font = font;
+    assert!(theme::apply_font(&ctx, &paths, &app.settings).is_none());
     OVERLAPS.with(|o| *o.borrow_mut() = Some(Default::default()));
     for size in [egui::vec2(860.0, 560.0), egui::vec2(1180.0, 760.0), egui::vec2(1700.0, 1000.0)] {
         SCREEN.with(|s| s.set(size));
@@ -806,13 +813,83 @@ fn no_text_is_drawn_over_other_text() {
     let _ = std::fs::remove_dir_all(&paths.root);
     if !found.is_empty() {
         let list: Vec<String> = found.into_iter().collect();
-        std::fs::write(std::env::temp_dir().join("stclient-overlaps.txt"), list.join("\n")).ok();
+        std::fs::write(std::env::temp_dir().join(format!("stclient-{tag}.txt")), list.join("\n")).ok();
         panic!("{} overlapping text spot(s):\n{}", list.len(), list.iter().take(80).cloned().collect::<Vec<_>>().join("\n"));
     }
 }
 
 #[test]
+fn instance_click_opens_details_and_dots_open_the_menu() {
+    let paths = data_dir("cardclick");
+    let mut st = Settings::default();
+    st.setup_done = true;
+    st.terms_accepted = crate::pages::terms::TERMS_VERSION.into();
+    st.save(&paths).unwrap();
+    stclient::instance::Instance::create(&paths, "Test World", "1.20.1", 2048).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, paths.clone());
+    app.set_me(Some(staff_me()));
+    app.go(Section::Instances);
+    let menu = |ctx: &egui::Context| ctx.memory(|m| m.any_popup_open());
+    assert!(click_hooked(&mut app, &ctx, "card-dots"));
+    assert!(menu(&ctx) && app.inst.view == instances::View::List, "the dots open the menu");
+    click_hooked(&mut app, &ctx, "card");
+    assert!(!menu(&ctx) && app.inst.view == instances::View::List, "a click beside the open menu only closes it");
+    assert!(click_hooked(&mut app, &ctx, "card"));
+    assert!(!menu(&ctx) && app.inst.view == instances::View::Details("Test World".into()), "a click opens the details");
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
+fn update_window_asks_and_later_opens_the_launcher() {
+    use crate::update_prompt::{pick, Offer, Prompt};
+    let staged = |v: &str| updater::Staged { version: v.into(), file: "/nonexistent".into(), sha256: String::new() };
+    let found = |v: &str| updater::Available { version: v.into(), notes: String::new(), asset: updater::Asset { os: "windows".into(), arch: "x86_64".into(), name: "x".into(), url: "https://127.0.0.1:1/x".into(), sha256: String::new(), size: 10 } };
+    assert!(pick(None, None).is_none(), "up to date: no window");
+    assert!(matches!(pick(Some(staged("9.0.0")), Some(found("9.0.0"))), Some(Offer::Ready(_))), "already downloaded: not again");
+    assert!(matches!(pick(Some(staged("9.0.0")), Some(found("9.1.0"))), Some(Offer::Download(a)) if a.version == "9.1.0"), "the newest one");
+    assert!(matches!(pick(Some(staged("9.0.0")), None), Some(Offer::Ready(_))), "offline, but downloaded before");
+
+    let paths = data_dir("update-window");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for font in [theme::FontChoice::Default, theme::FontChoice::Minecraft] {
+        let mut st = Settings::default();
+        st.font = font;
+        st.save(&paths).unwrap();
+        let ctx = egui::Context::default();
+        let restart = Arc::new(std::sync::Mutex::new(None));
+        let mut w = Prompt::new(&ctx, paths.clone(), stclient::http_client().unwrap(), rt.handle().clone(), pick(None, Some(found("9.1.0"))).unwrap(), restart.clone());
+        let run = |w: &mut Prompt, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 190.0))), time: Some(tick()), events, ..Default::default() };
+            let mut seen = (vec![], vec![]);
+            let _ = ctx.run(input, |ctx| {
+                w.frame(ctx);
+                seen = (text_rects(ctx).into_iter().flatten().map(|(_, t)| t).collect::<Vec<String>>(), cut_off_text(ctx));
+            });
+            seen
+        };
+        let click = |w: &mut Prompt, key: &str| {
+            for _ in 0..2 { run(w, vec![]); }
+            let (rect, _) = ctx.data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(("test-hook", key)))).unwrap();
+            let pos = rect.center();
+            run(w, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] { run(w, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]); }
+        };
+        run(&mut w, vec![]);
+        let (shown, cut) = run(&mut w, vec![]);
+        assert!(cut.is_empty(), "{cut:?}");
+        for want in ["Update", "Later"] { assert!(shown.iter().any(|t| t == want), "{want} in {shown:?}"); }
+        assert!(!w.closing);
+        click(&mut w, "update-later");
+        assert!(w.closing && restart.lock().unwrap().is_none(), "Later goes on to the launcher");
+    }
+    let _ = std::fs::remove_dir_all(&paths.root);
+}
+
+#[test]
 fn social_mod_is_off_while_signed_out() {
+
+
     let paths = data_dir("socialmod-off");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, paths.clone());

@@ -285,7 +285,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, p: &Palette, id: &str, current: T,
             let selected = *t == current;
             let text = RichText::new(label).size(14.5).color(if selected { p.text } else { p.weak });
             let text = if selected { text.strong() } else { text };
-            let r = ui.add(egui::Label::new(text).sense(Sense::click()));
+            let r = ui.add(egui::Label::new(text).extend().sense(Sense::click())); // a name never breaks in two
             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
             let rect = r.rect.expand2(egui::vec2(8.0, 6.0));
             if r.hovered() && !selected { ui.painter().rect_filled(rect, 6.0, p.card_hover); }

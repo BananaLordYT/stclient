@@ -164,10 +164,13 @@ fn card(app: &mut App, ui: &mut egui::Ui, inst: &Instance, w: f32) {
     if pr.clicked() && !running { launch(app, inst.name.clone()); return; }
 
     let menu_id = resp.id.with("menu");
-    if dr.clicked() || resp.clicked() { ui.memory_mut(|m| m.toggle_popup(menu_id)); }
-    // left-click / three-dot popup and right-click context menu share the same entries
-    let below = if dr.clicked() { dr.clone() } else { resp.clone() };
-    egui::popup::popup_below_widget(ui, menu_id, &below, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+    // a click on the card opens its details; while a menu is open, that click only closes the menu
+    widgets::test_hook(ui, "card", &resp);
+    widgets::test_hook(ui, "card-dots", &dr);
+    if resp.clicked() && !ui.memory(|m| m.any_popup_open()) && !resp.context_menu_opened() { open_details(app, &inst.name); return; }
+    if dr.clicked() { ui.memory_mut(|m| m.toggle_popup(menu_id)); }
+    // the three-dot popup and the right-click menu share the same entries
+    egui::popup::popup_below_widget(ui, menu_id, &dr, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         ui.set_min_width(190.0);
         menu_entries(app, ui, inst);
     });

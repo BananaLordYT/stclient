@@ -143,6 +143,7 @@ fn to_project(v: &Value, full: bool) -> Project {
         categories: strs("categories"),
         game_versions: strs(if full { "game_versions" } else { "versions" }),
         loaders: strs("loaders"),
+        also: vec![],
     }
 }
 

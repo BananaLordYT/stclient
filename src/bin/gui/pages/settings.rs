@@ -86,6 +86,7 @@ fn appearance(app: &mut App, ui: &mut egui::Ui) {
         let before = app.settings.font;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.settings.font, FontChoice::Default, "Default");
+            ui.selectable_value(&mut app.settings.font, FontChoice::Minecraft, "Minecraft");
             let mc = theme::find_minecraftia(&app.paths).is_some();
             ui.selectable_value(&mut app.settings.font, FontChoice::Minecraftia, if mc { "Minecraftia" } else { "Minecraftia (not installed)" });
             ui.selectable_value(&mut app.settings.font, FontChoice::Custom, "Custom");
@@ -380,13 +381,13 @@ fn updates(app: &mut App, ui: &mut egui::Ui) {
             ui.label(RichText::new(format!("Version {} is downloaded and verified.", st.version)).color(p.ok));
             if updater::deb_install() {
                 ui.label(RichText::new("Restart now asks for your password, installs the new .deb and starts STClient again.").small().color(p.weak));
-            } else if ui.button("Later").on_hover_text("Installs the next time STClient starts").clicked() {
-                app.update.dismissed = true; app.toast(ToastKind::Info, "The update will be installed next time STClient starts");
+            } else if ui.button("Later").on_hover_text("STClient asks again the next time it starts").clicked() {
+                app.update.dismissed = true; app.toast(ToastKind::Info, "STClient asks again the next time it starts");
             }
         } else if let Some(av) = app.update.available.clone() {
             ui.add_space(6.0);
             ui.label(RichText::new(format!("Version {} is out.", av.version)).color(p.ok));
-            if widgets::primary(ui, &p, "Download .deb").clicked() { super::open_url("https://stclient.run.place/downloads/direct-deb/"); }
+            if widgets::primary(ui, &p, "Download .deb").clicked() { super::open_url("https://stclient.run.place/downloads/direct-deb/?update=1"); }
         }
         if let Some(e) = &app.update.error { ui.label(RichText::new(format!("Last check failed: {e}")).small().color(p.warn)); }
     });
@@ -424,7 +425,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     widgets::card(&p).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Grid::new("adv").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            ui.label("Microsoft client ID"); ui.add(egui::TextEdit::singleline(&mut app.set.ms_id).hint_text(format!("default: {}", stclient::auth::DEFAULT_MS_CLIENT_ID)).desired_width(320.0)); ui.end_row();
+            ui.label("Microsoft client ID"); ui.add(egui::TextEdit::singleline(&mut app.set.ms_id).hint_text("built in").desired_width(320.0)); ui.end_row();
             ui.label("Update repository"); ui.add(egui::TextEdit::singleline(&mut app.set.update_repo).hint_text(updater::DEFAULT_REPO).desired_width(320.0)); ui.end_row();
         });
         if widgets::primary(ui, &p, "Save").clicked() {
@@ -440,9 +441,11 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     widgets::card(&p).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let root = app.paths.root.clone();
         ui.horizontal(|ui| {
-            ui.label(format!("Data folder: {}", app.paths.root.display()));
-            if ui.button("Open").clicked() { super::open_folder(&app.paths.root); }
+            widgets::row_with_actions(ui, egui::Align::Center, |ui| {
+                if ui.button("Open").clicked() { super::open_folder(&root); }
+            }, |ui| widgets::trunc(ui, format!("Data folder: {}", root.display())));
         });
         if ui.button("Run the setup wizard again").clicked() {
             app.settings.setup_done = false;
