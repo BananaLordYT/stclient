@@ -7,7 +7,15 @@ use std::io::{Read, Write};
 
 /// The Discord application ("STClient") whose name and logo appear in the status.
 /// Overridable with {"discord_app_id": "..."} in config.json.
-pub const DEFAULT_APP_ID: &str = "";
+pub const DEFAULT_APP_ID: &str = "1587571619075981517";
+
+/// The logo in the status, loaded by Discord itself, so nothing has to be uploaded to the application.
+const LOGO: &str = "https://stclient.run.place/stclient.png";
+
+/// Discord refuses the whole status when a text is longer than 128 characters.
+fn clip(s: &str) -> String {
+    if s.chars().count() <= 128 { s.to_string() } else { s.chars().take(127).chain(['…']).collect() }
+}
 
 pub fn app_id(paths: &crate::paths::Paths) -> Option<String> {
     let cfg: Value = std::fs::read(paths.root.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
@@ -100,13 +108,13 @@ impl Client {
         self.nonce += 1;
         let activity = a.map(|a| {
             let mut v = json!({
-                "details": a.details,
-                "assets": {"large_image": "stclient", "large_text": a.large_text},
+                "details": clip(&a.details),
+                "assets": {"large_image": LOGO, "large_text": clip(&a.large_text)},
                 "instance": false,
             });
-            if !a.state.is_empty() { v["state"] = json!(a.state); }
+            if !a.state.is_empty() { v["state"] = json!(clip(&a.state)); }
             if let Some(t) = a.start { v["timestamps"] = json!({"start": t}); }
-            if let Some(s) = &a.small_text { v["assets"]["small_image"] = json!("minecraft"); v["assets"]["small_text"] = json!(s); }
+            if let Some(s) = &a.small_text { v["assets"]["small_image"] = json!("minecraft"); v["assets"]["small_text"] = json!(clip(s)); }
             v
         });
         let msg = json!({"cmd": "SET_ACTIVITY", "args": {"pid": std::process::id(), "activity": activity}, "nonce": self.nonce.to_string()});
@@ -146,4 +154,29 @@ pub fn spawn(app_id: String) -> std::sync::mpsc::Sender<Option<Activity>> {
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_texts_fit_discords_limit() {
+        assert_eq!(clip("Playing Test"), "Playing Test");
+        let long = clip(&"é".repeat(300));
+        assert_eq!(long.chars().count(), 128);
+        assert!(long.ends_with('…'));
+    }
+
+    /// Shows a status for 20 seconds: STCLIENT_TEST_DISCORD=<application id> cargo test --lib live_discord -- --ignored
+    #[test]
+    #[ignore]
+    fn live_discord() {
+        let id = std::env::var("STCLIENT_TEST_DISCORD").unwrap();
+        let mut c = Client::connect(&id).unwrap();
+        c.set(Some(&Activity { details: "Playing a test".into(), state: "Minecraft 1.20.1 · Fabric".into(), start: None,
+            large_text: format!("STClient v{}", env!("CARGO_PKG_VERSION")), small_text: Some("Minecraft 1.20.1".into()) })).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        c.set(None).unwrap();
+    }
 }

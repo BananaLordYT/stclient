@@ -18,13 +18,17 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
     → `target/x86_64-pc-windows-gnu/release/stclient-gui.exe` (`build.rs` embeds `assets/icon.ico` with windres).
     This LTO build can take over 10 minutes: run it in the background.
   - Windows (on Windows): rustup with the `x86_64-pc-windows-gnu` toolchain, and WinLibs GCC (`winget install
-    BrechtSanders.WinLibs.POSIX.UCRT`) in PATH, then the same `cargo` commands. For testing; releases come from Linux.
+    BrechtSanders.WinLibs.POSIX.UCRT`) in PATH, then the same `cargo` commands. For testing; releases are built in Linux (WSL on this PC, or the Linux PC).
   - The Windows Setup installer is built with NSIS `makensis` from `packaging/windows/installer.nsi`.
 - After publishing: download every release file again and compare its SHA-256 with `dist/`; check the manifest's hashes;
   point `packaging/flatpak/io.github.BananaLordYT.STClient.yml` at the new Linux binary (url + sha256); add a `<release>`
   to the metainfo XML and validate it; commit and push.
-- Releasing needs the Linux PC: the signing key (`~/.config/stclient/release-signing.key`), the CurseForge key, mingw,
+- Releasing from the Linux PC: the signing key (`~/.config/stclient/release-signing.key`), the CurseForge key, mingw,
   NSIS and dpkg live there. The in-game tests (`mod/test-backend/run-all.sh`) need Xvfb.
+- Or from the Windows PC, in WSL (`Ubuntu-24.04`, user `st`, set up 2026-12-29): all build tools, JDK 21 and 25, Xvfb and `gh` are
+  installed there, and the build copy is `~/stclient` (bring it up to date with `main` first). Start it with
+  `wsl -d Ubuntu-24.04 -u st`. The signing key and the `gh` sign-in are added by the user. Two in-game tests can run at once from
+  separate copies of `mod/`, each with its own display and backend port.
 
 ## Committing
 - Each evening the day's work is committed locally (a scheduled task at 23:30 on the Linux PC; no push).
@@ -56,7 +60,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   upload-init, upload-complete). Files live in Backblaze B2 behind presigned URLs. Project ref `yfnlozbmbbmiteomvycf`.
   Deploy a function: `npx supabase@latest functions deploy <name> --no-verify-jwt --use-api --project-ref yfnlozbmbbmiteomvycf`
   (the user runs it; it does not touch accounts).
-- Website: `~/stclient_site` on the Linux PC (not in this repo), deployed with `npx --no-install surge . stclient.run.place`.
+- Website: `Desktop\stclient_site` on the Windows PC (not in this repo; the Linux PC's copy is out of date), deployed with `npx --no-install surge . stclient.run.place`.
   Download buttons read the latest GitHub release at load time (`st-latest.js`), so a release needs no website deploy.
   `st-chat.js` is the web chat; usernames 3–32 characters.
 - Packaging: `packaging/flatpak/` (yml + metainfo), `packaging/windows/installer.nsi`.
@@ -64,6 +68,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 ## Facts and decisions
 - Microsoft client id (public, built in as the default): `3977b794-a71a-42d9-9fa5-8628865e3bb9`. Order: env var,
   then `config.json` `ms_client_id`, then the default.
+- Discord application id (public, built in, `src/discord.rs`): `1587571619075981517`. The status logo is the website's `stclient.png`.
 - The Supabase publishable key and the Microsoft public client id may be in code; nothing else secret may.
 - Usernames are 3–32 characters (`[A-Za-z0-9_]`), enforced in the DB, the register function, the GUI and the website.
 - The Social mod is off while no STClient account is signed in (`App::social_mod_on`), and can be switched off in
@@ -129,5 +134,5 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 
 ## Open work (asked for on 2026-12-28)
 1. (Done 2026-12-28: the website 404 page. The current website folder is `Desktop\stclient_site` on the Windows PC; the Linux PC's copy is out of date, do not publish it.)
-2. Release 1.0.3 (it includes 1.0.2, which was never published) and upload everywhere, after the in-game tests. Linux PC. The community uploads work (detection,
+2. Release 1.0.3 (it includes 1.0.2, which was never published) and upload everywhere, after the in-game tests. The community uploads work (detection,
    "My uploads", one-line descriptions) is done and in `main`; see 1.0.2 in `docs/COMPLETION_REPORT.md`.

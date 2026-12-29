@@ -39,6 +39,7 @@ def main():
     releases = [v for v in json.load(urllib.request.urlopen(MANIFEST))["versions"] if v["type"] == "release" and re.fullmatch(r"[0-9.]+", v["id"])]
     asm = sorted(glob.glob(os.path.expanduser("~/.gradle/caches/modules-2/files-2.1/org.ow2.asm/asm/9.*/*/asm-9.*.jar")))
     asm = [a for a in asm if "sources" not in a]
+    asm.sort(key=lambda a: [int(x) for x in re.findall(r"\d+", os.path.basename(a))])  # 9.10 is newer than 9.6
     if not asm: sys.exit("ASM not found in the Gradle cache")
     bad = checked = 0
     for props in sorted(glob.glob(os.path.join(ROOT, "versions", "*", "gradle.properties"))):

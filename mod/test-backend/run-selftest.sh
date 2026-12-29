@@ -26,7 +26,8 @@ printf 'onboardAccessibility:false\nguiScale:0\npauseOnLostFocus:false\n' > "run
 python3 test-backend/fake_supabase.py 8791 > "$out/backend.log" 2>&1 & fake=$!
 trap 'kill $fake 2>/dev/null || true' EXIT
 sleep 1
-DISPLAY="$disp" SDL_VIDEODRIVER=x11 ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy ./gradlew -q ":$mod:runClient" \
+# EGL: on some Xvfb servers SDL finds no GLX visual, and 26.4+ refuses the software Vulkan that 26.3 falls back to
+DISPLAY="$disp" SDL_VIDEODRIVER=x11 SDL_VIDEO_FORCE_EGL=1 SDL_VIDEO_X11_FORCE_EGL=1 ALSOFT_DRIVERS=null SDL_AUDIODRIVER=dummy ./gradlew -q ":$mod:runClient" \
   "${extra[@]}" -PtestArgs="-Dstclient.social.selftest=../selftest/${out##*/} -Dstclient.social.url=http://127.0.0.1:8791 -Dstclient.social.key=test-key" \
   -PtestProgramArgs="--width 1280 --height 960" > "$out/game.log" 2>&1 || true
 cat "$out/report.txt" 2>/dev/null || { echo "no report; last log lines:"; tail -40 "$out/game.log"; }

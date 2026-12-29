@@ -623,7 +623,7 @@ impl App {
                 let server = self.game.output.as_ref().and_then(|o| o.lock().ok().and_then(|o| o.server.clone())).filter(|_| self.settings.discord_show_server);
                 Some(stclient::discord::Activity {
                     details: format!("Playing {name}"),
-                    state: match server { Some(sv) => format!("On {sv}"), None => game.clone() },
+                    state: match server { Some(sv) if game.is_empty() => format!("On {sv}"), Some(sv) => format!("On {sv} · {game}"), None => game.clone() },
                     start: self.game.started_at,
                     large_text,
                     small_text: if game.is_empty() { None } else { Some(game) },
@@ -699,6 +699,7 @@ impl App {
 
     pub fn check_updates(&mut self, manual: bool) {
         if self.update.checking { return; }
+        if cfg!(test) { return; } // every test app would use up one of GitHub's 60 requests an hour
         if updater::flatpak() {
             if manual { self.toast(ToastKind::Info, "STClient from Flathub is updated by your software manager"); }
             return;

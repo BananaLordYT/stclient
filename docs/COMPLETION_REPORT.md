@@ -146,6 +146,12 @@ outside the code (deploying the backend, publishing a release).
 - Website downloads are counted by the website itself (`migration_11_site_downloads.sql`, to be run by the owner), starting
   at 10 and without launcher updates; the launcher opens the download page with `?update=1`.
 - Tab names no longer break in two, and a long data folder path no longer pushes Settings wider.
+- Discord Rich Presence works: the Discord application ID was never filled in, so nothing was ever shown. The logo comes from
+  the website, long names are shortened to Discord's limit, and the Minecraft version is shown next to the server.
+- Tests no longer ask GitHub for updates (they used up its hourly limit).
+- The mod checker (`refcheck.py`) no longer picks an old ASM library when both 9.6 and 9.10 are in the Gradle cache.
+- In-game tests passed on 2026-12-30 on every version group from 1.20 to 26.4.1, and with Mod Menu on 26.3 and 1.20.1. The test
+  script opens the window through EGL, which 26.4.1 needs on a hidden display.
 
 ## 1.0.2
 - Community uploads: picking a file detects what it is (mod, resource pack, shader, modpack), its loaders and
