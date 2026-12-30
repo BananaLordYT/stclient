@@ -63,6 +63,9 @@
     <keyword>modpack</keyword>
   </keywords>
   <releases>
+    <release version="1.0.3" date="2026-12-30">
+      <description><p>Easier mod search without duplicates, a click on an instance opens its details, Forge and NeoForge games start again, modpack imports keep all of the pack's files, uploads fill in their own details, Discord status works, and there is an optional Minecraft font.</p></description>
+    </release>
     <release version="1.0.1" date="2026-12-23">
       <description><p>Microsoft sign-in works without any setup, the Social mod no longer crashes Minecraft 26.3, its buttons answer left-clicks on 26.3 and 26.4, you sign in through the launcher instead of inside Minecraft, and message pop-ups stack below Minecraft's own toasts.</p></description>
     </release>

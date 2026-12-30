@@ -27,7 +27,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   NSIS and dpkg live there. The in-game tests (`mod/test-backend/run-all.sh`) need Xvfb.
 - Or from the Windows PC, in WSL (`Ubuntu-24.04`, user `st`, set up 2026-12-29): all build tools, JDK 21 and 25, Xvfb and `gh` are
   installed there, and the build copy is `~/stclient` (bring it up to date with `main` first). Start it with
-  `wsl -d Ubuntu-24.04 -u st`. The signing key and the `gh` sign-in are added by the user. Two in-game tests can run at once from
+  `wsl -d Ubuntu-24.04 -u st`. The signing key is in `C:\Users\user\.config\stclient\` (pass it with `STCLIENT_RELEASE_KEY=/mnt/c/Users/user/.config/stclient/release-signing.key`) and `gh` is signed in. Two in-game tests can run at once from
   separate copies of `mod/`, each with its own display and backend port.
 
 ## Committing
@@ -123,7 +123,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 ## Release history
 - 0.11.0 deleted (bad); 0.11.1; 1.0.0 (first stable, source public); 1.0.1 (2026-12-23: 26.3 crash fix, built-in
   Microsoft sign-in, mod off while signed out, typing and clicks on 26.x, sign in through the launcher, pop-ups below
-  vanilla toasts, Admin People list). Older releases stay up.
+  vanilla toasts, Admin People list); 1.0.2 never published; 1.0.3 (2026-12-30, the first one released from the Windows PC). Older releases stay up.
 
 ## Working with the user
 - They write short messages; act on them without long back-and-forth, then report plainly.
@@ -134,5 +134,4 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 
 ## Open work (asked for on 2026-12-28)
 1. (Done 2026-12-28: the website 404 page. The current website folder is `Desktop\stclient_site` on the Windows PC; the Linux PC's copy is out of date, do not publish it.)
-2. Release 1.0.3 (it includes 1.0.2, which was never published) and upload everywhere, after the in-game tests. The community uploads work (detection,
-   "My uploads", one-line descriptions) is done and in `main`; see 1.0.2 in `docs/COMPLETION_REPORT.md`.
+2. (Done 2026-12-30: 1.0.3 released, including 1.0.2 and the community uploads work.)
