@@ -152,6 +152,8 @@ outside the code (deploying the backend, publishing a release).
 - The mod checker (`refcheck.py`) no longer picks an old ASM library when both 9.6 and 9.10 are in the Gradle cache.
 - In-game tests passed on 2026-12-30 on every version group from 1.20 to 26.4.1, and with Mod Menu on 26.3 and 1.20.1. The test
   script opens the window through EGL, which 26.4.1 needs on a hidden display.
+- The Windows files were replaced on the day of the release: the first ones crashed at every start (Rust 1.101 with the older
+  mingw linker in WSL). They are now built with Rust 1.100.0, and `scripts/release.sh` opens the finished launchers before signing.
 
 ## 1.0.2
 - Community uploads: picking a file detects what it is (mod, resource pack, shader, modpack), its loaders and

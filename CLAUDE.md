@@ -8,6 +8,7 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
   together with a section listing the changes.
 - Run the tests first: `cargo test --lib` and `cargo test --features gui --bin stclient-gui`.
 - `bash scripts/release.sh "notes"` tests, builds the mod jars (and checks them with refcheck), builds Linux and Windows,
+  opens the finished launchers (`scripts/start-test.sh`; Windows only in WSL),
   fills `versions/` (Linux binary, .deb, Windows exe, Windows Setup) and writes signed updater files to `dist/vX.Y.Z/`.
   `PUBLISH=1` also creates the GitHub release. Publish only with the user's OK. "Upload everywhere" means: the release,
   a push to `main`, the Flatpak files and the website.
@@ -123,7 +124,8 @@ and an in-game Fabric mod, STClient Social (`mod/`, 17 version modules). GitHub:
 ## Release history
 - 0.11.0 deleted (bad); 0.11.1; 1.0.0 (first stable, source public); 1.0.1 (2026-12-23: 26.3 crash fix, built-in
   Microsoft sign-in, mod off while signed out, typing and clicks on 26.x, sign in through the launcher, pop-ups below
-  vanilla toasts, Admin People list); 1.0.2 never published; 1.0.3 (2026-12-30, the first one released from the Windows PC). Older releases stay up.
+  vanilla toasts, Admin People list); 1.0.2 never published; 1.0.3 (2026-12-30, the first one released from the Windows PC; its Windows files were
+  replaced the same day: built with Rust 1.101 and the binutils 2.41 linker they crashed at every start, so release.sh builds Windows with Rust 1.100.0). Older releases stay up.
 
 ## Working with the user
 - They write short messages; act on them without long back-and-forth, then report plainly.

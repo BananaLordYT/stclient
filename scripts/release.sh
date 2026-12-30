@@ -58,13 +58,26 @@ done
 echo "== Linux build"
 cargo build --release --features gui --bins
 echo "== Windows build (this one is slow)"
-cargo build --release --features gui --bin stclient-gui --target "$WIN_TARGET"
+# Rust 1.101 stores thread data in a way that the mingw linker of Ubuntu 24.04 (binutils 2.41) gets wrong: that exe
+# crashes at every start. 1.100.0 is the last good one with it; the start test below catches it if this changes.
+WIN_RUST="${STCLIENT_WIN_RUST:-1.100.0}"
+rustup toolchain install "$WIN_RUST" --profile minimal -t "$WIN_TARGET" >/dev/null 2>&1 || { echo "Rust $WIN_RUST is not available"; exit 2; }
+WIN_DIR="target/win-$WIN_RUST"
+cargo "+$WIN_RUST" build --release --features gui --bin stclient-gui --target "$WIN_TARGET" --target-dir "$WIN_DIR"
+WIN_EXE="$PWD/$WIN_DIR/$WIN_TARGET/release/stclient-gui.exe"
+
+echo "== opening the finished builds"
+START=0; bash scripts/start-test.sh target/release/stclient-gui "$WIN_EXE" || START=$?
+if [ "$START" = 3 ] && [ "${PUBLISH:-0}" = 1 ] && [ "${WINDOWS_TESTED:-0}" != 1 ]; then
+  echo "open the Windows build on a Windows PC first, then publish with WINDOWS_TESTED=1"; exit 1
+fi
+[ "$START" = 0 ] || [ "$START" = 3 ] || exit 1
 
 mkdir -p versions "$DIST"
 cp target/release/stclient-gui "versions/STClient Linux v$VERSION"
-cp "target/$WIN_TARGET/release/stclient-gui.exe" "versions/STClient Windows v$VERSION.exe"
+cp "$WIN_EXE" "versions/STClient Windows v$VERSION.exe"
 cp target/release/stclient-gui "$DIST/STClient-Linux-v$VERSION"
-cp "target/$WIN_TARGET/release/stclient-gui.exe" "$DIST/STClient-Windows-v$VERSION.exe"
+cp "$WIN_EXE" "$DIST/STClient-Windows-v$VERSION.exe"
 
 echo "== .deb package"
 DEB_ROOT="$(mktemp -d)"
@@ -109,7 +122,7 @@ cp "$DIST/STClient-Linux-v$VERSION.deb" "versions/STClient Linux v$VERSION.deb"
 
 echo "== Windows installer"
 command -v makensis >/dev/null || { echo "the Windows installer needs NSIS: sudo apt install nsis"; exit 2; }
-makensis -V2 -DVERSION="$VERSION" -DEXE="$PWD/target/$WIN_TARGET/release/stclient-gui.exe" \
+makensis -V2 -DVERSION="$VERSION" -DEXE="$WIN_EXE" \
   -DOUT="$PWD/$DIST/STClient-Windows-Setup-v$VERSION.exe" "$PWD/packaging/windows/installer.nsi"
 cp "$DIST/STClient-Windows-Setup-v$VERSION.exe" "versions/STClient Windows Setup v$VERSION.exe"
 
