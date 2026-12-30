@@ -7,8 +7,9 @@ set -euo pipefail
 LINUX="$1"; WINDOWS="$2"
 
 if [ "$LINUX" != "-" ]; then
+  # without the Wayland variables, or WSL shows the window on the Windows desktop instead of the hidden display
   data="$(mktemp -d)"; code=0
-  STCLIENT_DATA_DIR="$data" LIBGL_ALWAYS_SOFTWARE=1 timeout 12 xvfb-run -a "$LINUX" >"$data/log" 2>&1 || code=$?
+  STCLIENT_DATA_DIR="$data" LIBGL_ALWAYS_SOFTWARE=1 timeout 12 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a "$LINUX" >"$data/log" 2>&1 || code=$?
   [ "$code" = 124 ] || { echo "the Linux build does not stay open (exit $code):"; tail -5 "$data/log"; exit 1; }
   rm -rf "$data"
   echo "Linux build opens: OK"
