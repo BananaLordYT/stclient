@@ -31,7 +31,7 @@ if (-not $ok) { "the Windows build opened no working window"; exit 1 }
 "Windows build opens: OK"
 PS1
   code=0
-  (cd /mnt/c && "$PS" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$dir/run.ps1")" </dev/null) || code=$?
+  (cd /mnt/c && "$PS" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$dir/run.ps1")" </dev/null | tr -d "\r") || code=$?
   sleep 1; rm -rf "$dir" || true
   exit "$code"
 fi
